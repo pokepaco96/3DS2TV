@@ -5,6 +5,7 @@ import android.os.Bundle
 import com.threedstwo.tv.core.layout.Arrangement
 import com.threedstwo.tv.core.layout.Rotation
 import com.threedstwo.tv.core.layout.ViewMode
+import com.threedstwo.tv.core.settings.PerformanceProfile
 import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.settings.AppSettings
 import com.threedstwo.tv.core.settings.ColorFormat
@@ -104,13 +105,16 @@ class SettingsActivity : Activity() {
             { s.connectMode },
             { if (it == ConnectMode.ACTIVE) "Activo (TCP 8000)" else "Pasivo (desde 3DS)" },
         ) { v -> update { it.copy(connectMode = v) } }
+        m.choice("Perfil de rendimiento", PerformanceProfile.entries, { s.profile }, { it.label }) { v -> update { v.applyTo(it) }; m.refreshAll() }
+        m.note("Ultra baja latencia: JPEG 70, 10 Mbps, audio ≤60 ms. Equilibrado: 80, 12 Mbps. Calidad: 90, 16 Mbps. Menos calidad = frames más pequeños = menos pérdidas Wi-Fi y más FPS en la 3DS.")
+        m.toggle("Calidad adaptativa (según pérdidas)", { s.adaptiveQuality }) { v -> update { it.copy(adaptiveQuality = v) } }
         m.intRange(
             "Calidad JPEG",
             30..100 step 5,
             { s.jpegQuality },
             subtitle = "Recomendado 65–80 para menos lag y más FPS",
         ) { v ->
-            update { it.copy(jpegQuality = v) }
+            update { it.copy(jpegQuality = v, profile = PerformanceProfile.CUSTOM) }
             m.refreshAll()
         }
         m.intRange(
@@ -120,7 +124,7 @@ class SettingsActivity : Activity() {
             " Mbps",
             subtitle = "Recomendado 10–14 Mbps en Wi-Fi 2,4 GHz para evitar saturación",
         ) { v ->
-            update { it.copy(qosMbps = v) }
+            update { it.copy(qosMbps = v, profile = PerformanceProfile.CUSTOM) }
             m.refreshAll()
         }
         m.toggle("Prioridad pantalla superior", { s.topPriority }) { v ->

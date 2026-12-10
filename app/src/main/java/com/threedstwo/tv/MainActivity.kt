@@ -28,6 +28,11 @@ import com.threedstwo.tv.ui.Ui
 
 /** Home dashboard for Android TV: quick connect, recent IPs, performance presets and main navigation. */
 class MainActivity : Activity(), InputManager.InputDeviceListener {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     private lateinit var ipField: EditText
     private lateinit var connectBtn: View
     private lateinit var recentRow: LinearLayout
@@ -211,6 +216,12 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
     override fun onResume() {
         super.onResume()
         getSystemService(InputManager::class.java)?.registerInputDeviceListener(this, main)
+        // Hardware lab (debug builds only): `am start ... --ez lab_autostart true` opens the stream directly.
+        if (BuildConfig.DEBUG && intent.getBooleanExtra(LabHooks.EXTRA_AUTOSTART, false)) {
+            intent.removeExtra(LabHooks.EXTRA_AUTOSTART)
+            startActivity(Intent(this, StreamActivity::class.java))
+            return
+        }
         val s = app.loadSettings()
         if (ipField.text.isNullOrBlank()) {
             val initial = s.consoleIp.ifBlank { defaultIpPrefix() }

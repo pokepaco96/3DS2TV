@@ -54,6 +54,8 @@ import com.threedstwo.tv.core.settings.AppSettings
 import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.CursorStick
 import com.threedstwo.tv.core.settings.RenderSyncMode
+import com.threedstwo.tv.core.settings.PerformanceProfile
+import com.threedstwo.tv.core.session.AdaptiveQuality
 import com.threedstwo.tv.core.settings.ScalingFilter
 import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.input.GamepadTracker
@@ -69,7 +71,7 @@ import java.util.Locale
 /**
  * Full-screen session: NTR-HR video -> decode -> compose on the TV; gamepad -> Luma3DS input redirection.
  */
-class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDeviceListener {
+class StreamActivity : Activity(), InputManager.InputDeviceListener {
     private lateinit var app: ThreeDsTvApp
     @Volatile private var settings: AppSettings = AppSettings()
     private val main = Handler(Looper.getMainLooper())
@@ -143,7 +145,15 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     private fun buildViews() {
         val root = FrameLayout(this)
-        surface = SurfaceView(this)
+        surface = SurfaceView(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            // Android batches joystick MotionEvents to the next vsync (up to ~16 ms of input lag).
+            // Unbuffered dispatch delivers each stick/trigger change immediately (API 30+).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK)
+            }
+        }
         surface.holder.addCallback(renderer)
         root.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -300,27 +310,16 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         m.toggle("Escalado entero", { settings.layout.integerScale }, subtitle = "Píxel perfecto sin escalado fraccional") { v -> update { it.copy(layout = it.layout.copy(integerScale = v)) } }
         m.choice("Margen TV", listOf(100, 95, 90, 85), { (settings.layout.fill * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(fill = v / 100f)) } }
 
-        m.header("Calidad NTR-HR (manual)")
-        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v ->
-            update { it.copy(jpegQuality = v) }
-            m.refreshAll()
-            pushRequest()
+        m.header("Rendimiento (se envía a NTR-HR)")
+        m.choice("Perfil", PerformanceProfile.entries, { settings.profile }, { it.label }) { v ->
+            update { v.applyTo(it) }; applyAudio(); pushRequest(); m.refreshAll()
         }
-        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v ->
-            update { it.copy(qosMbps = v) }
-            m.refreshAll()
-            pushRequest()
-        }
-        m.toggle("Prioridad superior", { settings.topPriority }) { v ->
-            update { it.copy(topPriority = v) }
-            m.refreshAll()
-            pushRequest()
-        }
-        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }, subtitle = "0 = solo la pantalla prioritaria") { v ->
-            update { it.copy(priorityFactor = v) }
-            m.refreshAll()
-            pushRequest()
-        }
+        m.toggle("Calidad adaptativa (según pérdidas)", { settings.adaptiveQuality }) { v -> update { it.copy(adaptiveQuality = v) }; pushRequest() }
+        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v -> update { it.copy(jpegQuality = v, profile = PerformanceProfile.CUSTOM) }; pushRequest(); m.refreshAll() }
+        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v -> update { it.copy(qosMbps = v, profile = PerformanceProfile.CUSTOM) }; pushRequest(); m.refreshAll() }
+        m.toggle("Prioridad pantalla superior", { settings.topPriority }) { v -> update { it.copy(topPriority = v) }; pushRequest() }
+        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }) { v -> update { it.copy(priorityFactor = v) }; pushRequest() }
+        m.note("Factor 0 = solo se emite la pantalla prioritaria.")
 
         m.header("Audio (DSP, experimental)")
         m.toggle("Audio en el TV", { settings.audioEnabled }) { v -> update { it.copy(audioEnabled = v) }; applyAudio(); pushRequest() }
@@ -374,6 +373,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     override fun onStart() {
         super.onStart()
+        LabHooks.stream = java.lang.ref.WeakReference(this)
         settings = app.loadSettings()
         tracker.preferredDescriptor = settings.preferredController
         applyVisualSettings()
@@ -403,6 +403,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         decoder = null
         releaseWifiLock()
         SessionProbe.state = ConnectionState.DISCONNECTED
+        if (LabHooks.stream?.get() === this) LabHooks.stream = null
         super.onStop()
     }
 
@@ -456,7 +457,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         val cfg = SessionConfig(
             consoleIp = ip,
             mode = settings.connectMode,
-            request = settings.remotePlayRequest(),
+            request = run { adaptive.ceiling = settings.jpegQuality; adaptive.reset(settings.jpegQuality); settings.remotePlayRequest() },
             maxReconnectAttempts = settings.maxReconnectAttempts,
         )
         framesTop = 0; framesBottom = 0
@@ -467,18 +468,23 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
                 "calidad=${cfg.request.jpegQuality} QoS=${cfg.request.qosMbps}Mbps prio=${cfg.request.priorityFactor} " +
                 "audio=${cfg.request.audio} color=${settings.colorFormat} sync=${settings.syncMode}",
         )
-        session = NtrSession(cfg, this, ::boostRealtimeThread).also { it.start() }
+        val gen = ++sessionGen
+        session = NtrSession(cfg, SessionCallbacks(gen), ::boostRealtimeThread).also { it.start() }
         applyAudio()
         applyInputRedirection()
     }
 
     private fun stopSession() {
+        // Capture the final metrics BEFORE releasing session/sender (they were read after being
+        // nulled, so "Última sesión" showed 0 kbit/s and "sin IP de consola"). Rates are not
+        // recomputed here: a few-ms interval would give meaningless FPS.
+        if (session != null) app.lastStats = buildStats(refreshRates = false)
         sender?.stop()
         sender = null
-        session?.stop()
+        sessionGen++ // late callbacks of the old session are ignored from here on
+        session?.stop(join = false) // sockets closed now; threads exit on their own (no UI wait)
         session = null
         audio.stop()
-        app.lastStats = buildStats()
     }
 
     private fun restartSession() {
@@ -487,19 +493,29 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         startSession()
     }
 
+    /** Runtime JPEG quality decided by [adaptive] (never persisted: the setting stays the ceiling). */
+    private val adaptive = AdaptiveQuality(ceiling = 80)
+
+    private fun effectiveRequest() = settings.remotePlayRequest().let { r ->
+        if (settings.adaptiveQuality) r.copy(jpegQuality = minOf(r.jpegQuality, adaptive.quality)) else r
+    }
+
     private fun pushRequest() {
         val s = session ?: return
         if (settings.connectMode == ConnectMode.PASSIVE) {
             showToast("Modo pasivo: cambia calidad/QoS desde el menú NTR-HR de la 3DS (X+Y).", 4000)
             return
         }
-        s.updateRequest(settings.remotePlayRequest())
+        adaptive.ceiling = settings.jpegQuality
+        if (!settings.adaptiveQuality) adaptive.reset(settings.jpegQuality)
+        s.updateRequest(effectiveRequest())
         if (!s.controlConnected) {
             showToast("Intentando reabrir TCP 8000 para aplicar el cambio en la 3DS…", 2600)
         }
     }
 
     private fun applyAudio() {
+        audio.maxLatencyMs = settings.audioMaxLatencyMs
         if (settings.audioEnabled) audio.start(settings.audioVolume / 100f) else audio.stop()
     }
 
@@ -524,44 +540,56 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     // ------------------------------------------------------------------ session callbacks (background threads)
 
-    override fun onStateChanged(state: ConnectionState, detail: String?) {
-        AppLog.i("Estado: ${state.label}${detail?.let { " — $it" } ?: ""}")
-        main.post { renderState(state, detail) }
-    }
+    /** Generation of the current session: callbacks of a stopped session are ignored (stop() no longer joins its threads). */
+    @Volatile private var sessionGen = 0
 
-    override fun onVideoFrame(info: VideoFrameInfo, data: ByteArray, length: Int) {
-        if (info.screen == Screen.TOP) framesTop++ else framesBottom++
-        // Do not waste CPU decoding or GPU drawing a screen hidden by the current view mode.
-        val mode = settings.layout.viewMode
-        if (mode == ViewMode.TOP_ONLY && info.screen == Screen.BOTTOM) return
-        if (mode == ViewMode.BOTTOM_ONLY && info.screen == Screen.TOP) return
-        mailbox.offer(info, data, length)
-    }
+    private inner class SessionCallbacks(private val gen: Int) : NtrSession.Listener {
+        private fun current() = gen == sessionGen
 
-    override fun onAudioFrame(pcm: ByteArray, offset: Int, silenceFramesBefore: Int) {
-        audio.write(pcm, offset, silenceFramesBefore)
-    }
-
-    override fun onConsoleAddressLearned(ip: String) {
-        AppLog.i("Consola detectada en $ip")
-        main.post {
-            update { it.rememberConsoleIp(ip) }
-            applyInputRedirection()
-            showToast("Consola detectada: $ip")
+        override fun onStateChanged(state: ConnectionState, detail: String?) {
+            if (!current()) return
+            AppLog.i("Estado: ${state.label}${detail?.let { " — $it" } ?: ""}")
+            main.post { if (current()) renderState(state, detail) }
         }
-    }
 
-    override fun onControlUpdateFailed(reason: String) {
-        AppLog.w("No se pudo enviar cambio a NTR-HR por TCP 8000: $reason")
-        main.post {
-            showToast(
-                "Sin canal TCP con NTR-HR ($reason): este ajuste no llegó a la consola. Cámbialo en la 3DS (X+Y → Remote Play).",
-                5000,
-            )
+        override fun onVideoFrame(info: VideoFrameInfo, data: ByteArray, length: Int) {
+            if (!current()) return
+            if (info.screen == Screen.TOP) framesTop++ else framesBottom++
+            // Do not waste CPU decoding or GPU drawing a screen hidden by the current view mode.
+            val mode = settings.layout.viewMode
+            if (mode == ViewMode.TOP_ONLY && info.screen == Screen.BOTTOM) return
+            if (mode == ViewMode.BOTTOM_ONLY && info.screen == Screen.TOP) return
+            mailbox.offer(info, data, length)
         }
-    }
 
-    override fun onLog(message: String) = AppLog.i(message)
+        override fun onAudioFrame(pcm: ByteArray, offset: Int, silenceFramesBefore: Int) {
+            if (current()) audio.write(pcm, offset, silenceFramesBefore)
+        }
+
+        override fun onConsoleAddressLearned(ip: String) {
+            if (!current()) return
+            AppLog.i("Consola detectada en $ip")
+            main.post {
+                if (!current()) return@post
+                update { it.rememberConsoleIp(ip) }
+                applyInputRedirection()
+                showToast("Consola detectada: $ip")
+            }
+        }
+
+        override fun onControlUpdateFailed(reason: String) {
+            if (!current()) return
+            AppLog.w("No se pudo enviar cambio a NTR-HR por TCP 8000: $reason")
+            main.post {
+                showToast(
+                    "Sin canal TCP con NTR-HR ($reason): este ajuste no llegó a la consola. Cámbialo en la 3DS (X+Y → Remote Play).",
+                    5000,
+                )
+            }
+        }
+
+        override fun onLog(message: String) = AppLog.i(message)
+    }
 
     private fun renderState(state: ConnectionState, detail: String?) {
         if (state == ConnectionState.STREAMING) {
@@ -645,7 +673,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             return super.dispatchKeyEvent(event)
         }
         if (isGamepad && tracker.onKey(event)) {
-            onPadChanged()
+            onPadChanged(eventNanos(event.eventTime))
             return true
         }
         // TV remote / keyboard
@@ -675,7 +703,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (!menuVisible && statusPanel.visibility != View.VISIBLE && tracker.onMotion(event)) {
-            onPadChanged()
+            onPadChanged(eventNanos(event.eventTime))
             return true
         }
         return super.dispatchGenericMotionEvent(event)
@@ -707,7 +735,11 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     }
 
     /** Maps the current controller state and sends it (called on every input event and every tick). */
-    private fun onPadChanged() {
+    /** Android event time (uptimeMillis, same monotonic clock) -> System.nanoTime() domain. */
+    private fun eventNanos(eventUptimeMs: Long): Long =
+        System.nanoTime() - (SystemClock.uptimeMillis() - eventUptimeMs).coerceAtLeast(0) * 1_000_000
+
+    private fun onPadChanged(eventNanos: Long = 0L) {
         if (menuVisible || statusPanel.visibility == View.VISIBLE) return
         var pad = padSnapshot()
         val s = settings
@@ -742,7 +774,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         if (checkMenuCombo(pad.effectiveHeld())) return
 
         renderer.cursorPressed = r.app.touchPressed && cursorMode
-        sender?.update(r.frame)
+        sender?.update(r.frame, eventNanos)
     }
 
     private fun setCursorMode(on: Boolean) {
@@ -858,9 +890,20 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         netCallback = null
     }
 
-    private fun buildStats(): StreamStats {
+    /** Settings chosen in 3DS2TV vs. what was actually written to NTR-HR (it never acknowledges). */
+    private fun requestState(s: NtrSession?): String {
+        if (s == null) return "—"
+        if (s.config.mode == ConnectMode.PASSIVE) return "modo pasivo: ajustes en la 3DS"
+        val sent = s.lastSentRequest ?: return "sin TCP: calidad/QoS no aplicadas"
+        val base = "calidad ${sent.jpegQuality} · QoS ${sent.qosMbps} Mbps" + if (sent.audio) " · audio" else ""
+        val adapt = if (settings.adaptiveQuality) " · adaptativa (pérdida %.0f %%)".format(adaptive.lastLossRatio * 100) else ""
+        return (if (s.requestPending) "$base (cambio pendiente)" else "$base escrita en TCP (NTR no confirma)") + adapt
+    }
+
+    private fun buildStats(refreshRates: Boolean = true): StreamStats {
         val s = session
         val now = System.nanoTime()
+        fun rate(m: RateMeter, v: Long) = if (refreshRates) m.update(v, now) else m.rate
         val st = s?.assemblerStats
         val audioState = when {
             !settings.audioEnabled -> "desactivado"
@@ -883,21 +926,28 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         return StreamStats(
             state = s?.state ?: ConnectionState.DISCONNECTED,
             transport = transport,
-            receivedFpsTop = fpsTop.update(framesTop, now),
-            receivedFpsBottom = fpsBottom.update(framesBottom, now),
-            displayedFps = fpsShown.update(renderer.presentedFrames, now),
-            kbps = kbps.update(st?.bytes ?: 0, now) * 8 / 1000,
+            receivedFpsTop = rate(fpsTop, framesTop),
+            receivedFpsBottom = rate(fpsBottom, framesBottom),
+            displayedFps = rate(fpsShown, renderer.presentedFrames),
+            kbps = rate(kbps, st?.bytes ?: 0) * 8 / 1000,
             framesIncomplete = st?.framesIncomplete ?: 0,
             framesDroppedBeforeDecode = mailbox.droppedBeforeDecode,
             framesDecodeErrors = decoder?.errors ?: 0,
             invalidPackets = st?.invalidPackets ?: 0,
-            decodeMsAvg = decoder?.decodeMs?.average(),
-            receiveToDisplayMsAvg = renderer.receiveToDisplayMs.average(),
+            decodeMsAvg = decoder?.decodeMs?.percentiles()?.p50,
+            receiveToDisplayMsAvg = renderer.receiveToDisplayMs.percentiles()?.p50,
             audio = audioState,
             input = inputState,
             controller = controller,
             framesCompleted = st?.framesCompleted ?: 0,
             controlConnected = s?.controlConnected ?: false,
+            decodeP95Ms = decoder?.decodeMs?.percentiles()?.p95,
+            drawP95Ms = renderer.drawMs.percentiles()?.p95,
+            receiveToDisplayP95Ms = renderer.receiveToDisplayMs.percentiles()?.p95,
+            inputSendP50Ms = sender?.eventToSendMs?.percentiles()?.p50,
+            inputSendP95Ms = sender?.eventToSendMs?.percentiles()?.p95,
+            requestState = requestState(s),
+            stalePackets = st?.stalePackets ?: 0,
         )
     }
 
@@ -919,10 +969,23 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         menuStatusPill.setTextColor(getColor(color))
     }
 
+    private var hudTicks = 0
+
+    /** Once per second: adapt the JPEG quality to the measured frame loss (only with the TCP channel). */
+    private fun adaptQuality() {
+        val s = session ?: return
+        if (!settings.adaptiveQuality || s.state != ConnectionState.STREAMING || s.lastSentRequest == null) return
+        val st = s.assemblerStats
+        val q = adaptive.onWindow(st.framesCompleted, st.framesIncomplete) ?: return
+        AppLog.i("Calidad adaptativa: $q (pérdida de frames %.0f %%)".format(adaptive.lastLossRatio * 100))
+        s.updateRequest(effectiveRequest())
+    }
+
     private val hudUpdater = object : Runnable {
         override fun run() {
             val st = buildStats()
             app.lastStats = st
+            if (++hudTicks % 2 == 0) adaptQuality()
             SessionProbe.state = st.state
             SessionProbe.presentedFrames = renderer.presentedFrames
             SessionProbe.decodedFrames = decoder?.decoded ?: 0
@@ -965,7 +1028,10 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
                 "Frames ok ${st.framesCompleted}  incompletos ${st.framesIncomplete} (${f(st.incompletePercent)}%)  " +
                     "descartados ${st.framesDroppedBeforeDecode}  errores ${st.framesDecodeErrors}",
             )
-            appendLine("Decodificación ${f(st.decodeMsAvg)} ms  ·  recepción→pantalla ${f(st.receiveToDisplayMsAvg)} ms")
+            appendLine("Decodificación p50 ${f(st.decodeMsAvg)} / p95 ${f(st.decodeP95Ms)} ms  ·  dibujo p95 ${f(st.drawP95Ms)} ms")
+            appendLine("Recepción→pantalla p50 ${f(st.receiveToDisplayMsAvg)} / p95 ${f(st.receiveToDisplayP95Ms)} ms  ·  frames viejos descartados ${st.stalePackets}")
+            appendLine("Mando→envío p50 ${f(st.inputSendP50Ms)} / p95 ${f(st.inputSendP95Ms)} ms (solo este dispositivo)")
+            appendLine("NTR-HR: ${st.requestState}")
             appendLine("Audio: ${st.audio}")
             appendLine("Input: ${st.input}")
             append("Mando: ${st.controller}")

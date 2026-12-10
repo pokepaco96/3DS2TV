@@ -17,7 +17,7 @@ import com.threedstwo.tv.core.ntr.NtrConstants
  * drained by a dedicated urgent-audio thread. If the AudioTrack dies (e.g. HDMI/Bluetooth route
  * change) it automatically recreates itself without stalling video.
  */
-class AudioPlayer(private val maxLatencyMs: Int = 110, private val primeMs: Int = 30) {
+class AudioPlayer(@Volatile var maxLatencyMs: Int = 110, private val primeMs: Int = 30) {
     private val queueLock = Object()
     private val ring = ByteArray(QUEUE_CAPACITY * NtrConstants.AUDIO_FRAME_BYTES)
     private var readPos = 0
@@ -37,7 +37,7 @@ class AudioPlayer(private val maxLatencyMs: Int = 110, private val primeMs: Int 
         private set
 
     private val samplesPerMs = NtrConstants.AUDIO_SAMPLE_RATE / 1000.0
-    private val maxQueuedFrames = (maxLatencyMs / 5).coerceIn(8, QUEUE_CAPACITY)
+    private val maxQueuedFrames get() = (maxLatencyMs / 5).coerceIn(8, QUEUE_CAPACITY)
 
     val isActive: Boolean get() = running && error == null
 

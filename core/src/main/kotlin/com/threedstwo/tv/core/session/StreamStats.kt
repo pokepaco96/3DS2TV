@@ -38,6 +38,15 @@ data class StreamStats(
     val controller: String,
     val framesCompleted: Long = 0L,
     val controlConnected: Boolean = false,
+    val decodeP95Ms: Double? = null,
+    val drawP95Ms: Double? = null,
+    val receiveToDisplayP95Ms: Double? = null,
+    /** Input event -> datagram sent (this device only), p50/p95. */
+    val inputSendP50Ms: Double? = null,
+    val inputSendP95Ms: Double? = null,
+    /** e.g. "calidad 80 · QoS 12 Mbps enviada" / "pendiente" / "sin TCP". */
+    val requestState: String = "",
+    val stalePackets: Long = 0,
 ) {
     /** Fraction of frames abandoned incomplete out of total attempted (0..100). */
     val incompletePercent: Double

@@ -5,10 +5,12 @@ import android.graphics.BitmapFactory
 import android.os.Process
 import com.threedstwo.tv.AppLog
 import com.threedstwo.tv.core.ntr.Downsample
+import com.threedstwo.tv.core.ntr.JpegHeader
 import com.threedstwo.tv.core.ntr.FrameMailbox
 import com.threedstwo.tv.core.ntr.Screen
 import com.threedstwo.tv.core.session.RunningAverage
 import com.threedstwo.tv.core.settings.ColorFormat
+import com.threedstwo.tv.core.session.WindowStats
 
 /**
  * Decoder thread: takes the newest JPEG per screen from [FrameMailbox], decodes it with
@@ -22,10 +24,13 @@ class FrameDecoder(
     @Volatile var colorFormat: ColorFormat = ColorFormat.RGB_565
     @Volatile private var running = false
     private var thread: Thread? = null
-    val decodeMs = RunningAverage(120)
+    val decodeMs = WindowStats(240)
     @Volatile var decoded = 0L
         private set
     @Volatile var errors = 0L
+        private set
+    /** Frames rejected by the header check (never decoded). */
+    @Volatile var headerRejects = 0L
         private set
 
     // even/odd downsample reconstruction state (rare console option)
@@ -45,7 +50,7 @@ class FrameDecoder(
     fun stop() {
         running = false
         mailbox.wakeUp()
-        thread?.join(1000)
+        thread?.join(300)
     }
 
     private fun loop() {
@@ -61,6 +66,16 @@ class FrameDecoder(
             val f = mailbox.take(250) ?: continue
             try {
                 val info = f.info
+                // 33 ns header check (docs/OPTIMIZATION.md): reject a frame whose JPEG does not match the
+                // NTR header BEFORE decoding. One decode per frame, and the fallback below can never
+                // allocate more than the expected 240x800 bitmap.
+                val dims = JpegHeader.dimensions(f.data, f.length)
+                if (dims == JpegHeader.INVALID || JpegHeader.width(dims) != info.jpegWidth || JpegHeader.height(dims) != info.jpegHeight) {
+                    errors++
+                    headerRejects++
+                    if (headerRejects % 50 == 1L) AppLog.w("JPEG descartado antes de decodificar: cabecera ${JpegHeader.width(dims)}x${JpegHeader.height(dims)}, esperado ${info.jpegWidth}x${info.jpegHeight}")
+                    continue
+                }
                 val cfg = if (colorFormat == ColorFormat.RGB_565 && info.downsample != 2) {
                     Bitmap.Config.RGB_565
                 } else {
