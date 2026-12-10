@@ -91,13 +91,36 @@ class JpegFrameAssembler(
         val last = lastDeliveredId[screenIdx]
         if (last < 0) return false
         val ahead = (frameId - last) and 0xFF
-        if (ahead in 1..127) return false
-        if (now - lastDeliveredAt[screenIdx] >= RESTART_WINDOW_NANOS) return false
+        if (ahead in 1..127) {
+            staleRun[screenIdx] = 0
+            staleRunId[screenIdx] = -1
+            return false
+        }
+        if (now - lastDeliveredAt[screenIdx] >= RESTART_WINDOW_NANOS) {
+            staleRun[screenIdx] = 0
+            staleRunId[screenIdx] = -1
+            return false
+        }
         // NTR-HR resets CURRENT_FRAME_IDS to 0 when it restarts encoding (e.g. after a quality change):
-        // a run of "old" ids that keep increasing is a new stream, not reordering.
-        if (frameId == staleRunId[screenIdx]) return true // another packet of the same stale frame
-        if (staleRunId[screenIdx] >= 0 && frameId == ((staleRunId[screenIdx] + 1) and 0xFF)) staleRun[screenIdx]++ else staleRun[screenIdx] = 1
-        staleRunId[screenIdx] = frameId
+        // a run of "old" ids that keep increasing is a new stream, not reordering. Tolerate small gaps
+        // (1..MAX_RESTART_STEP) and interleaved late packets so a single lost frame never stalls recovery.
+        val prevRun = staleRunId[screenIdx]
+        if (prevRun >= 0) {
+            if (frameId == prevRun) return true // another packet of the same stale frame
+            val step = (frameId - prevRun) and 0xFF
+            if (step in 1..MAX_RESTART_STEP) {
+                staleRun[screenIdx]++
+                staleRunId[screenIdx] = frameId
+            } else if (step >= 128) {
+                return true // interleaved/late packet from an earlier frame in the run
+            } else {
+                staleRun[screenIdx] = 1
+                staleRunId[screenIdx] = frameId
+            }
+        } else {
+            staleRun[screenIdx] = 1
+            staleRunId[screenIdx] = frameId
+        }
         if (staleRun[screenIdx] >= RESTART_RUN) {
             lastDeliveredId[screenIdx] = -1
             staleRun[screenIdx] = 0
@@ -211,5 +234,7 @@ class JpegFrameAssembler(
         const val RESTART_WINDOW_NANOS = 300_000_000L
         /** This many consecutive increasing "old" frame ids are accepted as a counter restart. */
         const val RESTART_RUN = 3
+        /** Max id gap allowed between consecutive frames of a restart run (tolerates lost frames). */
+        private const val MAX_RESTART_STEP = 4
     }
 }

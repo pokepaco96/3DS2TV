@@ -19,7 +19,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.threedstwo.tv.core.session.ConnectMode
-import com.threedstwo.tv.core.settings.StreamPreset
+import com.threedstwo.tv.core.settings.PerformanceProfile
 import com.threedstwo.tv.core.util.Ipv4
 import com.threedstwo.tv.input.GamepadTracker
 import com.threedstwo.tv.net.NetworkInfo
@@ -136,11 +136,11 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         quickOptions = OptionList(this, quickCol)
         quickOptions.choice(
             "Perfil de rendimiento",
-            StreamPreset.SELECTABLE,
-            { app.loadSettings().activePreset() },
+            PerformanceProfile.SELECTABLE,
+            { app.loadSettings().profile },
             { it.label },
         ) { p ->
-            app.saveSettings(app.loadSettings().withPreset(p))
+            app.saveSettings(p.applyTo(app.loadSettings()))
             refresh()
         }
         quickOptions.choice(
@@ -244,9 +244,8 @@ class MainActivity : Activity(), InputManager.InputDeviceListener {
         refreshRecentChips(s.recentIpList())
         refreshBadges()
 
-        val preset = s.activePreset()
         presetNote.text = buildString {
-            append("${preset.summary}  ·  ${s.colorFormat.label}  ·  ${s.syncMode.label}")
+            append("${s.profileSummary()}  ·  ${s.colorFormat.label}  ·  ${s.syncMode.label}")
         }
 
         val local = NetworkInfo.local(this)

@@ -11,7 +11,6 @@ import com.threedstwo.tv.core.settings.AppSettings
 import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.settings.ScalingFilter
-import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.ui.OptionList
 import com.threedstwo.tv.ui.Ui
 
@@ -56,20 +55,25 @@ class SettingsActivity : Activity() {
         m.header("Rendimiento y baja latencia")
         val firstRow = m.choice(
             "Perfil de rendimiento",
-            StreamPreset.SELECTABLE,
-            { s.activePreset() },
+            PerformanceProfile.SELECTABLE,
+            { s.profile },
             { it.label },
-            subtitle = "Baja latencia reduce el peso JPEG y evita saturar el Wi-Fi de 2,4 GHz de la 3DS",
+            subtitle = "Ultra baja latencia (JPEG 70, 10 Mbps, audio ≤60 ms) reduce pérdidas en Wi-Fi 2,4 GHz",
         ) { p ->
-            update { it.withPreset(p) }
+            update { p.applyTo(it) }
             m.refreshAll()
         }
+        m.toggle(
+            "Calidad adaptativa (según pérdidas)",
+            { s.adaptiveQuality },
+            subtitle = "Baja o recupera calidad JPEG automáticamente si hay pérdidas Wi-Fi (requiere TCP)",
+        ) { v -> update { it.copy(adaptiveQuality = v) } }
         m.choice(
             "Sincronización TV",
             RenderSyncMode.entries,
             { s.syncMode },
             { it.label },
-            subtitle = "VSync combina pantalla sup.+inf. en 1 dibujado y evita cola oculta en SurfaceFlinger",
+            subtitle = "Inmediato da la menor latencia; VSync combina sup.+inf. en un dibujado",
         ) { v -> update { it.copy(syncMode = v) } }
         m.choice(
             "Modo de color del decodificador",
@@ -105,14 +109,11 @@ class SettingsActivity : Activity() {
             { s.connectMode },
             { if (it == ConnectMode.ACTIVE) "Activo (TCP 8000)" else "Pasivo (desde 3DS)" },
         ) { v -> update { it.copy(connectMode = v) } }
-        m.choice("Perfil de rendimiento", PerformanceProfile.entries, { s.profile }, { it.label }) { v -> update { v.applyTo(it) }; m.refreshAll() }
-        m.note("Ultra baja latencia: JPEG 70, 10 Mbps, audio ≤60 ms. Equilibrado: 80, 12 Mbps. Calidad: 90, 16 Mbps. Menos calidad = frames más pequeños = menos pérdidas Wi-Fi y más FPS en la 3DS.")
-        m.toggle("Calidad adaptativa (según pérdidas)", { s.adaptiveQuality }) { v -> update { it.copy(adaptiveQuality = v) } }
         m.intRange(
             "Calidad JPEG",
             30..100 step 5,
             { s.jpegQuality },
-            subtitle = "Recomendado 65–80 para menos lag y más FPS",
+            subtitle = "Recomendado 70–80 para menos lag y más FPS",
         ) { v ->
             update { it.copy(jpegQuality = v, profile = PerformanceProfile.CUSTOM) }
             m.refreshAll()
@@ -164,7 +165,7 @@ class SettingsActivity : Activity() {
         m.action("Restablecer todos los ajustes", subtitle = "Conserva tu IP de la consola y recientes") {
             val ip = s.consoleIp
             val recent = s.recentIps
-            s = AppSettings(consoleIp = ip, recentIps = recent)
+            s = PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings(consoleIp = ip, recentIps = recent))
             app.saveSettings(s)
             m.refreshAll()
         }

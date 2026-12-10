@@ -57,7 +57,6 @@ import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.settings.PerformanceProfile
 import com.threedstwo.tv.core.session.AdaptiveQuality
 import com.threedstwo.tv.core.settings.ScalingFilter
-import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.input.GamepadTracker
 import com.threedstwo.tv.net.NetworkInfo
 import com.threedstwo.tv.stream.AudioPlayer
@@ -260,22 +259,31 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
 
         m.header("Rendimiento y baja latencia")
         m.choice(
-            "Perfil rápido",
-            StreamPreset.SELECTABLE,
-            { settings.activePreset() },
+            "Perfil de rendimiento",
+            PerformanceProfile.SELECTABLE,
+            { settings.profile },
             { it.label },
-            subtitle = "Ajusta calidad JPEG, QoS y prioridad al instante",
+            subtitle = "Ajusta calidad JPEG, QoS y búfer de audio al instante",
         ) { p ->
-            update { it.withPreset(p) }
+            update { p.applyTo(it) }
+            applyAudio()
+            pushRequest(resetAdaptive = true)
             m.refreshAll()
-            pushRequest()
+        }
+        m.toggle(
+            "Calidad adaptativa",
+            { settings.adaptiveQuality },
+            subtitle = "Ajusta JPEG automáticamente según pérdidas Wi-Fi (requiere TCP)",
+        ) { v ->
+            update { it.copy(adaptiveQuality = v) }
+            pushRequest(resetAdaptive = !v)
         }
         m.choice(
             "Sincronización TV",
             RenderSyncMode.entries,
             { settings.syncMode },
             { it.label },
-            subtitle = "VSync junta ambas pantallas y evita cola en SurfaceFlinger",
+            subtitle = "Inmediato da la menor latencia; VSync combina sup.+inf. en un dibujado",
         ) { v -> update { it.copy(syncMode = v) } }
         m.choice(
             "Modo de color",
@@ -310,16 +318,19 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         m.toggle("Escalado entero", { settings.layout.integerScale }, subtitle = "Píxel perfecto sin escalado fraccional") { v -> update { it.copy(layout = it.layout.copy(integerScale = v)) } }
         m.choice("Margen TV", listOf(100, 95, 90, 85), { (settings.layout.fill * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(fill = v / 100f)) } }
 
-        m.header("Rendimiento (se envía a NTR-HR)")
-        m.choice("Perfil", PerformanceProfile.entries, { settings.profile }, { it.label }) { v ->
-            update { v.applyTo(it) }; applyAudio(); pushRequest(); m.refreshAll()
+        m.header("Calidad NTR-HR (ajuste manual)")
+        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v ->
+            update { it.copy(jpegQuality = v, profile = PerformanceProfile.CUSTOM) }
+            pushRequest(resetAdaptive = true)
+            m.refreshAll()
         }
-        m.toggle("Calidad adaptativa (según pérdidas)", { settings.adaptiveQuality }) { v -> update { it.copy(adaptiveQuality = v) }; pushRequest() }
-        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v -> update { it.copy(jpegQuality = v, profile = PerformanceProfile.CUSTOM) }; pushRequest(); m.refreshAll() }
-        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v -> update { it.copy(qosMbps = v, profile = PerformanceProfile.CUSTOM) }; pushRequest(); m.refreshAll() }
+        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v ->
+            update { it.copy(qosMbps = v, profile = PerformanceProfile.CUSTOM) }
+            pushRequest()
+            m.refreshAll()
+        }
         m.toggle("Prioridad pantalla superior", { settings.topPriority }) { v -> update { it.copy(topPriority = v) }; pushRequest() }
-        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }) { v -> update { it.copy(priorityFactor = v) }; pushRequest() }
-        m.note("Factor 0 = solo se emite la pantalla prioritaria.")
+        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }, subtitle = "0 = solo la pantalla prioritaria") { v -> update { it.copy(priorityFactor = v) }; pushRequest() }
 
         m.header("Audio (DSP, experimental)")
         m.toggle("Audio en el TV", { settings.audioEnabled }) { v -> update { it.copy(audioEnabled = v) }; applyAudio(); pushRequest() }
@@ -500,14 +511,14 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         if (settings.adaptiveQuality) r.copy(jpegQuality = minOf(r.jpegQuality, adaptive.quality)) else r
     }
 
-    private fun pushRequest() {
+    private fun pushRequest(resetAdaptive: Boolean = false) {
         val s = session ?: return
         if (settings.connectMode == ConnectMode.PASSIVE) {
             showToast("Modo pasivo: cambia calidad/QoS desde el menú NTR-HR de la 3DS (X+Y).", 4000)
             return
         }
         adaptive.ceiling = settings.jpegQuality
-        if (!settings.adaptiveQuality) adaptive.reset(settings.jpegQuality)
+        if (resetAdaptive || !settings.adaptiveQuality) adaptive.reset(settings.jpegQuality)
         s.updateRequest(effectiveRequest())
         if (!s.controlConnected) {
             showToast("Intentando reabrir TCP 8000 para aplicar el cambio en la 3DS…", 2600)
@@ -896,8 +907,17 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         if (s.config.mode == ConnectMode.PASSIVE) return "modo pasivo: ajustes en la 3DS"
         val sent = s.lastSentRequest ?: return "sin TCP: calidad/QoS no aplicadas"
         val base = "calidad ${sent.jpegQuality} · QoS ${sent.qosMbps} Mbps" + if (sent.audio) " · audio" else ""
-        val adapt = if (settings.adaptiveQuality) " · adaptativa (pérdida %.0f %%)".format(adaptive.lastLossRatio * 100) else ""
-        return (if (s.requestPending) "$base (cambio pendiente)" else "$base escrita en TCP (NTR no confirma)") + adapt
+        val adapt = if (settings.adaptiveQuality) {
+            String.format(Locale.US, " · adaptativa (pérdida %.0f %%)", adaptive.lastLossRatio * 100)
+        } else {
+            ""
+        }
+        val stateSuffix = when {
+            s.requestPending -> " (cambio pendiente)"
+            !s.controlConnected -> " (TCP cerrado tras enviar)"
+            else -> " escrita en TCP (NTR no confirma)"
+        }
+        return base + stateSuffix + adapt
     }
 
     private fun buildStats(refreshRates: Boolean = true): StreamStats {
@@ -905,6 +925,10 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         val now = System.nanoTime()
         fun rate(m: RateMeter, v: Long) = if (refreshRates) m.update(v, now) else m.rate
         val st = s?.assemblerStats
+        val decP = decoder?.decodeMs?.percentiles()
+        val r2dP = renderer.receiveToDisplayMs.percentiles()
+        val drawP = renderer.drawMs.percentiles()
+        val inpP = sender?.eventToSendMs?.percentiles()
         val audioState = when {
             !settings.audioEnabled -> "desactivado"
             audio.error != null -> "error: ${audio.error}"
@@ -934,18 +958,18 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
             framesDroppedBeforeDecode = mailbox.droppedBeforeDecode,
             framesDecodeErrors = decoder?.errors ?: 0,
             invalidPackets = st?.invalidPackets ?: 0,
-            decodeMsAvg = decoder?.decodeMs?.percentiles()?.p50,
-            receiveToDisplayMsAvg = renderer.receiveToDisplayMs.percentiles()?.p50,
+            decodeMsAvg = decP?.p50,
+            receiveToDisplayMsAvg = r2dP?.p50,
             audio = audioState,
             input = inputState,
             controller = controller,
             framesCompleted = st?.framesCompleted ?: 0,
             controlConnected = s?.controlConnected ?: false,
-            decodeP95Ms = decoder?.decodeMs?.percentiles()?.p95,
-            drawP95Ms = renderer.drawMs.percentiles()?.p95,
-            receiveToDisplayP95Ms = renderer.receiveToDisplayMs.percentiles()?.p95,
-            inputSendP50Ms = sender?.eventToSendMs?.percentiles()?.p50,
-            inputSendP95Ms = sender?.eventToSendMs?.percentiles()?.p95,
+            decodeP95Ms = decP?.p95,
+            drawP95Ms = drawP?.p95,
+            receiveToDisplayP95Ms = r2dP?.p95,
+            inputSendP50Ms = inpP?.p50,
+            inputSendP95Ms = inpP?.p95,
             requestState = requestState(s),
             stalePackets = st?.stalePackets ?: 0,
         )
@@ -971,13 +995,13 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
 
     private var hudTicks = 0
 
-    /** Once per second: adapt the JPEG quality to the measured frame loss (only with the TCP channel). */
+    /** Once per second: adapt the JPEG quality to the measured frame loss (only while TCP control is live). */
     private fun adaptQuality() {
         val s = session ?: return
-        if (!settings.adaptiveQuality || s.state != ConnectionState.STREAMING || s.lastSentRequest == null) return
+        if (!settings.adaptiveQuality || s.state != ConnectionState.STREAMING || !s.controlConnected || s.lastSentRequest == null) return
         val st = s.assemblerStats
         val q = adaptive.onWindow(st.framesCompleted, st.framesIncomplete) ?: return
-        AppLog.i("Calidad adaptativa: $q (pérdida de frames %.0f %%)".format(adaptive.lastLossRatio * 100))
+        AppLog.i(String.format(Locale.US, "Calidad adaptativa: %d (pérdida de frames %.0f %%)", q, adaptive.lastLossRatio * 100))
         s.updateRequest(effectiveRequest())
     }
 

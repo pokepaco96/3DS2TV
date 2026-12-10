@@ -9,9 +9,9 @@ import com.threedstwo.tv.core.layout.ViewMode
 import com.threedstwo.tv.core.settings.AppSettings
 import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.MemoryStore
+import com.threedstwo.tv.core.settings.PerformanceProfile
 import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.settings.ScalingFilter
-import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.util.Ipv4
 import org.junit.Assert.assertEquals
@@ -22,9 +22,13 @@ import org.junit.Test
 class SettingsTest {
     @Test fun defaultsWhenEmpty() {
         val fresh = AppSettings.load(MemoryStore())
-        assertEquals(com.threedstwo.tv.core.settings.PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings()), fresh)
+        assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings()), fresh)
+        assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY, fresh.profile)
         assertEquals(70, fresh.jpegQuality)
         assertEquals(10, fresh.qosMbps)
+        assertEquals(60, fresh.audioMaxLatencyMs)
+        assertEquals(RenderSyncMode.IMMEDIATE, fresh.syncMode)
+        assertEquals(ColorFormat.RGB_565, fresh.colorFormat)
     }
 
     @Test fun roundTrip() {
@@ -33,13 +37,13 @@ class SettingsTest {
             connectMode = ConnectMode.PASSIVE, jpegQuality = 70, qosMbps = 12,
             topPriority = false, priorityFactor = 3, autoSingleScreenPriority = false,
             filter = ScalingFilter.BILINEAR, colorFormat = ColorFormat.ARGB_8888,
-            syncMode = RenderSyncMode.IMMEDIATE, showHud = true, hudCompact = false,
+            syncMode = RenderSyncMode.VSYNC_LOW_LATENCY, showHud = true, hudCompact = false,
             audioEnabled = true, audioVolume = 40,
             mappingPreset = MappingPreset.XBOX_LABELS,
             mapping = com.threedstwo.tv.core.input.ButtonMapping.preset(MappingPreset.XBOX_LABELS).with(PadControl.R3, Action.TOUCH),
             layout = AppSettings().layout.copy(viewMode = ViewMode.BOTTOM_ONLY, arrangement = Arrangement.HORIZONTAL,
                 bottomFirst = true, topRotation = Rotation.R270, bottomRotation = Rotation.R90, gap = 20, integerScale = true),
-            circleDeadzone = 0.3f, cursorSpeed = 500, profile = com.threedstwo.tv.core.settings.PerformanceProfile.QUALITY, adaptiveQuality = false, touchButton = PadControl.L1, tvRemoteAsPad = true, preferredController = "abc",
+            circleDeadzone = 0.3f, cursorSpeed = 500, profile = PerformanceProfile.QUALITY, adaptiveQuality = false, touchButton = PadControl.L1, tvRemoteAsPad = true, preferredController = "abc",
         )
         val store = MemoryStore()
         s.save(store)
@@ -61,28 +65,37 @@ class SettingsTest {
         )
         val s = AppSettings.load(store)
         assertEquals(100, s.jpegQuality)
+        assertEquals(PerformanceProfile.CUSTOM, s.profile)
         assertEquals(ViewMode.BOTH, s.layout.viewMode)
         assertEquals(0.15f, s.circleDeadzone)
         assertFalse(s.showHud)
         assertEquals(ColorFormat.RGB_565, s.colorFormat)
-        assertEquals(RenderSyncMode.VSYNC_LOW_LATENCY, s.syncMode)
+        assertEquals(RenderSyncMode.IMMEDIATE, s.syncMode)
         assertTrue(s.hudCompact)
         assertTrue(s.autoSingleScreenPriority)
     }
 
-    @Test fun presetsApplyAndDetectCustom() {
-        val low = AppSettings().withPreset(StreamPreset.LOW_LATENCY)
-        assertEquals(StreamPreset.LOW_LATENCY, low.activePreset())
-        assertEquals(65, low.jpegQuality)
+    @Test fun profilesApplyAndPreserveCustomValues() {
+        val low = PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings())
+        assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY, low.profile)
+        assertEquals(70, low.jpegQuality)
         assertEquals(10, low.qosMbps)
-        assertEquals(2, low.priorityFactor)
+        assertEquals(60, low.audioMaxLatencyMs)
 
-        val high = low.withPreset(StreamPreset.HIGH_QUALITY)
-        assertEquals(StreamPreset.HIGH_QUALITY, high.activePreset())
-        assertEquals(85, high.jpegQuality)
+        val bal = PerformanceProfile.BALANCED.applyTo(low)
+        assertEquals(80, bal.jpegQuality)
+        assertEquals(12, bal.qosMbps)
+        assertEquals(100, bal.audioMaxLatencyMs)
 
-        val custom = high.copy(jpegQuality = 77)
-        assertEquals(StreamPreset.CUSTOM, custom.activePreset())
+        val qual = PerformanceProfile.QUALITY.applyTo(bal)
+        assertEquals(90, qual.jpegQuality)
+        assertEquals(16, qual.qosMbps)
+        assertEquals(150, qual.audioMaxLatencyMs)
+
+        val custom = qual.copy(jpegQuality = 77, profile = PerformanceProfile.CUSTOM)
+        assertEquals(PerformanceProfile.CUSTOM, custom.profile)
+        assertTrue(custom.profileSummary().contains("77"))
+        assertEquals(listOf(PerformanceProfile.ULTRA_LOW_LATENCY, PerformanceProfile.BALANCED, PerformanceProfile.QUALITY), PerformanceProfile.SELECTABLE)
     }
 
     @Test fun autoSingleScreenPriorityOptimizesNtrRequest() {

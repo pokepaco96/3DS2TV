@@ -28,6 +28,7 @@ import java.util.Locale
  * Results are logged with tag 3DS2TV-LAB and returned as the broadcast result data.
  */
 class LabControlReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
     override fun onReceive(ctx: Context, intent: Intent) {
         val app = ThreeDsTvApp.of(ctx)
         val result = when (intent.action) {
@@ -71,6 +72,9 @@ class LabControlReceiver : BroadcastReceiver() {
             "quality_setting" to s.jpegQuality.toString(),
             "qos_setting" to s.qosMbps.toString(),
             "view" to s.layout.viewMode.name,
+            "color_format" to s.colorFormat.name,
+            "sync_mode" to s.syncMode.name,
+            "turbo_single_screen" to s.autoSingleScreenPriority.toString(),
         )
         val counters = linkedMapOf(
             "presented_frames" to SessionProbe.presentedFrames,

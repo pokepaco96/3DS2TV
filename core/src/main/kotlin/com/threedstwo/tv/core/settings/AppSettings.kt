@@ -34,42 +34,22 @@ enum class ColorFormat(val label: String) {
 
 /**
  * How the renderer presents decoded frames on the TV surface:
- * - VSYNC_LOW_LATENCY aligns with Choreographer so TOP+BOTTOM arriving in the same 16 ms window are
- *   composited together in a single draw and SurfaceFlinger's BufferQueue never backs up.
- * - IMMEDIATE posts right after decode (classic behaviour).
+ * - IMMEDIATE draws and posts right after decode (minimum glass-to-glass latency: 5.9–7.5 ms measured
+ *   on Chromecast with Google TV; still coalesces frames arriving while a draw is in flight).
+ * - VSYNC_LOW_LATENCY aligns with Choreographer so TOP+BOTTOM arriving in the same 16.6 ms refresh
+ *   window are composited together in one draw (smoother dual-screen pacing, may add up to 1 vsync).
  */
 enum class RenderSyncMode(val label: String) {
-    VSYNC_LOW_LATENCY("VSync baja latencia (recomendado)"),
-    IMMEDIATE("Inmediato (sin espera VSync)"),
-}
-
-/** Ready-made NTR-HR tuning profiles balancing latency, FPS and image clarity. */
-enum class StreamPreset(
-    val label: String,
-    val summary: String,
-    val jpegQuality: Int?,
-    val qosMbps: Int?,
-    val topPriority: Boolean?,
-    val priorityFactor: Int?,
-) {
-    LOW_LATENCY("Ultra baja latencia", "Calidad 65 · 10 Mbps · Prioridad sup. ×2", 65, 10, true, 2),
-    BALANCED("Equilibrado (recomendado)", "Calidad 75 · 12 Mbps · Prioridad sup. ×2", 75, 12, true, 2),
-    HIGH_QUALITY("Alta calidad", "Calidad 85 · 16 Mbps · Prioridad sup. ×1", 85, 16, true, 1),
-    CUSTOM("Personalizado", "Usa tus ajustes manuales de calidad y QoS", null, null, null, null),
-    ;
-
-    companion object {
-        /** Built-in selectable presets (excludes CUSTOM so D-pad cycling always applies a concrete profile). */
-        val SELECTABLE: List<StreamPreset> = listOf(LOW_LATENCY, BALANCED, HIGH_QUALITY)
-    }
+    IMMEDIATE("Inmediato (menor latencia)"),
+    VSYNC_LOW_LATENCY("VSync (suavidad 2 pantallas)"),
 }
 
 data class AppSettings(
     val consoleIp: String = "",
     val recentIps: String = "",
     val connectMode: ConnectMode = ConnectMode.ACTIVE,
-    val jpegQuality: Int = 75,
-    val qosMbps: Int = 12,
+    val jpegQuality: Int = 70,
+    val qosMbps: Int = 10,
     val topPriority: Boolean = true,
     val priorityFactor: Int = 2,
     /**
@@ -82,7 +62,7 @@ data class AppSettings(
     val layout: LayoutSettings = LayoutSettings(),
     val filter: ScalingFilter = ScalingFilter.NEAREST,
     val colorFormat: ColorFormat = ColorFormat.RGB_565,
-    val syncMode: RenderSyncMode = RenderSyncMode.VSYNC_LOW_LATENCY,
+    val syncMode: RenderSyncMode = RenderSyncMode.IMMEDIATE,
     val showHud: Boolean = false,
     /** When [showHud] is enabled, true shows a sleek 1-line bar; false shows full metrics + checklist. */
     val hudCompact: Boolean = true,
@@ -106,11 +86,18 @@ data class AppSettings(
     /** Descriptor of the preferred controller (InputDevice.getDescriptor), empty = first available. */
     val preferredController: String = "",
     val maxReconnectAttempts: Int = 8,
-    val profile: PerformanceProfile = PerformanceProfile.CUSTOM,
+    val profile: PerformanceProfile = PerformanceProfile.ULTRA_LOW_LATENCY,
     /** Lower/raise the JPEG quality sent to NTR-HR from measured frame loss (needs the TCP channel). */
     val adaptiveQuality: Boolean = true,
 ) {
     val audioMaxLatencyMs: Int get() = profile.audioMaxLatencyMs
+
+    /** Summary line for the currently selected profile or manual quality/QoS values. */
+    fun profileSummary(): String = if (profile != PerformanceProfile.CUSTOM) {
+        profile.summary
+    } else {
+        "JPEG $jpegQuality · $qosMbps Mbps · Audio ≤${audioMaxLatencyMs} ms"
+    }
 
     fun remotePlayRequest(): RemotePlayRequest {
         val (effectiveTopPriority, effectiveFactor) = if (autoSingleScreenPriority) {
@@ -130,25 +117,6 @@ data class AppSettings(
             viewerPort = viewerPort,
             audio = audioEnabled,
         ).clamped()
-    }
-
-    /** Matches current quality/QoS/priority values to a built-in [StreamPreset], or [StreamPreset.CUSTOM]. */
-    fun activePreset(): StreamPreset = StreamPreset.entries.firstOrNull {
-        it.jpegQuality == jpegQuality && it.qosMbps == qosMbps &&
-            it.topPriority == topPriority && it.priorityFactor == priorityFactor
-    } ?: StreamPreset.CUSTOM
-
-    /** Returns a copy with [preset]'s quality/QoS/priority applied (no-op for [StreamPreset.CUSTOM]). */
-    fun withPreset(preset: StreamPreset): AppSettings = if (preset == StreamPreset.CUSTOM) {
-        this
-    } else {
-        copy(
-            jpegQuality = preset.jpegQuality!!,
-            qosMbps = preset.qosMbps!!,
-            topPriority = preset.topPriority!!,
-            priorityFactor = preset.priorityFactor!!,
-            profile = PerformanceProfile.CUSTOM,
-        )
     }
 
     /** Up to 4 most-recently used valid console IPs (newest first). */
@@ -276,8 +244,8 @@ data class AppSettings(
                 tvRemoteAsPad = store.bool("tvRemoteAsPad", d.tvRemoteAsPad),
                 preferredController = store.getString("preferredController") ?: d.preferredController,
                 maxReconnectAttempts = store.int("maxReconnectAttempts", d.maxReconnectAttempts, 1..50),
-                // New installs start on the recommended low-latency profile; existing ones keep their values.
-                profile = store.enum("profile", d.profile),
+                // Existing users without a saved profile key keep their manual quality/QoS as CUSTOM.
+                profile = store.enum("profile", if (store.getString("jpegQuality") == null) d.profile else PerformanceProfile.CUSTOM),
                 adaptiveQuality = store.bool("adaptiveQuality", d.adaptiveQuality),
             )
             // A fresh install starts on the recommended low-latency profile; existing users keep their values.

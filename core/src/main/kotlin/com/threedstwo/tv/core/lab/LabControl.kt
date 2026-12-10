@@ -5,7 +5,9 @@ import com.threedstwo.tv.core.layout.ViewMode
 import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.session.StreamStats
 import com.threedstwo.tv.core.settings.AppSettings
+import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.PerformanceProfile
+import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.util.Ipv4
 
 /**
@@ -19,7 +21,10 @@ object LabControl {
     const val ACTION_EXPORT = "com.threedstwo.tv.debug.EXPORT_METRICS"
 
     /** Keys accepted by START. Unknown keys / invalid values are reported, never applied. */
-    val KEYS = listOf("ip", "mode", "profile", "quality", "qos", "audio", "hud", "input", "view", "layout", "adaptive")
+    val KEYS = listOf(
+        "ip", "mode", "profile", "quality", "qos", "audio", "hud", "hud_compact",
+        "input", "view", "layout", "adaptive", "color", "sync", "turbo",
+    )
 
     data class Result(val settings: AppSettings, val errors: List<String>)
 
@@ -47,8 +52,12 @@ object LabControl {
                 "qos" -> int(k, v, 4..20)?.let { s = s.copy(qosMbps = it, profile = PerformanceProfile.CUSTOM) }
                 "audio" -> bool(k, v)?.let { s = s.copy(audioEnabled = it) }
                 "hud" -> bool(k, v)?.let { s = s.copy(showHud = it) }
+                "hud_compact" -> bool(k, v)?.let { s = s.copy(hudCompact = it) }
                 "input" -> bool(k, v)?.let { s = s.copy(inputRedirection = it) }
                 "adaptive" -> bool(k, v)?.let { s = s.copy(adaptiveQuality = it) }
+                "color" -> pick(k, v, ColorFormat.entries.toTypedArray())?.let { s = s.copy(colorFormat = it) }
+                "sync" -> pick(k, v, RenderSyncMode.entries.toTypedArray())?.let { s = s.copy(syncMode = it) }
+                "turbo" -> bool(k, v)?.let { s = s.copy(autoSingleScreenPriority = it) }
                 "view" -> pick(k, v, ViewMode.entries.toTypedArray())?.let { s = s.copy(layout = s.layout.copy(viewMode = it)) }
                 "layout" -> pick(k, v, Arrangement.entries.toTypedArray())?.let { s = s.copy(layout = s.layout.copy(arrangement = it)) }
                 else -> errors += "clave desconocida '$k' (válidas: ${KEYS.joinToString()})"
@@ -64,7 +73,7 @@ object LabControl {
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
-            else -> if (c < ' ') append("\\u%04x".format(c.code)) else append(c)
+            else -> if (c < ' ') append(String.format(java.util.Locale.US, "\\u%04x", c.code)) else append(c)
         }
     }
 

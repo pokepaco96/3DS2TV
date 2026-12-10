@@ -167,4 +167,35 @@ class JpegFrameAssemblerTest {
         for (id in 0..5) { send(id); now += 16_000_000 }
         assertEquals(listOf(60, 61, 62, 2, 3, 4, 5), got)
     }
+
+    @Test fun counterResetRecoversEvenWithSkippedFrameAndInterleaving() {
+        var now = 0L
+        val got = mutableListOf<Int>()
+        val a = JpegFrameAssembler(listener = { info, _, _ -> got += info.frameId }, clock = { now })
+        fun pkts(id: Int) = JpegPacketizer.packetize(payload(3500, id), Screen.TOP, id)
+        fun send(id: Int) = pkts(id).forEach { a.feed(it, 0, it.size) }
+        for (id in 60..62) { send(id); now += 16_000_000 }
+        // Counter resets to 0; frame 1 is lost, and packets of 0 and 2 interleave before frame 3 arrives.
+        val p0 = pkts(0)
+        val p2 = pkts(2)
+        a.feed(p0[0], 0, p0[0].size)
+        a.feed(p2[0], 0, p2[0].size)
+        a.feed(p0[1], 0, p0[1].size) // late packet from frame 0 must not reset restart progress
+        a.feed(p2[1], 0, p2[1].size)
+        now += 16_000_000
+        send(3)
+        now += 16_000_000
+        send(4)
+        assertEquals(listOf(60, 61, 62, 3, 4), got)
+    }
+
+    @Test fun descendingOldFramesNeverTriggerRestart() {
+        var now = 0L
+        val got = mutableListOf<Int>()
+        val a = JpegFrameAssembler(listener = { info, _, _ -> got += info.frameId }, clock = { now })
+        fun send(id: Int) = JpegPacketizer.packetize(payload(2000, id), Screen.TOP, id).forEach { a.feed(it, 0, it.size) }
+        send(20)
+        for (id in listOf(19, 18, 17, 16)) { now += 10_000_000; send(id) }
+        assertEquals(listOf(20), got)
+    }
 }

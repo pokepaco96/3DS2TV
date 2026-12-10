@@ -16,7 +16,6 @@ import com.threedstwo.tv.core.layout.LayoutSettings
 import com.threedstwo.tv.core.layout.Placement
 import com.threedstwo.tv.core.layout.ScreenLayout
 import com.threedstwo.tv.core.ntr.Screen
-import com.threedstwo.tv.core.session.RunningAverage
 import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.session.WindowStats
 
@@ -37,7 +36,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
         set(v) { field = v; recompute() }
     @Volatile var smooth = false
         set(v) { field = v; requestRender() }
-    @Volatile var syncMode: RenderSyncMode = RenderSyncMode.VSYNC_LOW_LATENCY
+    @Volatile var syncMode: RenderSyncMode = RenderSyncMode.IMMEDIATE
         set(v) { field = v; requestRender() }
     /** Touch cursor in native bottom-screen coords, or null when hidden. */
     @Volatile var cursor: Pair<Float, Float>? = null

@@ -126,7 +126,7 @@ class NtrSession(
                 DatagramSocket(InetSocketAddress(cfg.viewerPort))
             }
             // Bounded kernel queue: a huge buffer lets old video pile up (2 MiB ≈ 1 s at 16 Mbit/s) and
-            // shows as growing lag; 384 KiB is a few JPEG frames, older ones are dropped instead.
+            // shows as growing lag; 256 KiB is ~6–10 JPEG frames, older ones are dropped instead.
             sock.receiveBufferSize = UDP_RECEIVE_BUFFER
             sock.soTimeout = 200
             udpSocket = sock

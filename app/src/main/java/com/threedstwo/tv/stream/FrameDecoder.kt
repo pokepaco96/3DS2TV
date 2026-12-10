@@ -8,7 +8,6 @@ import com.threedstwo.tv.core.ntr.Downsample
 import com.threedstwo.tv.core.ntr.JpegHeader
 import com.threedstwo.tv.core.ntr.FrameMailbox
 import com.threedstwo.tv.core.ntr.Screen
-import com.threedstwo.tv.core.session.RunningAverage
 import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.session.WindowStats
 
@@ -73,7 +72,10 @@ class FrameDecoder(
                 if (dims == JpegHeader.INVALID || JpegHeader.width(dims) != info.jpegWidth || JpegHeader.height(dims) != info.jpegHeight) {
                     errors++
                     headerRejects++
-                    if (headerRejects % 50 == 1L) AppLog.w("JPEG descartado antes de decodificar: cabecera ${JpegHeader.width(dims)}x${JpegHeader.height(dims)}, esperado ${info.jpegWidth}x${info.jpegHeight}")
+                    if (headerRejects % 50 == 1L) {
+                        val got = if (dims == JpegHeader.INVALID) "inválida" else "${JpegHeader.width(dims)}x${JpegHeader.height(dims)}"
+                        AppLog.w("JPEG descartado antes de decodificar: cabecera $got, esperado ${info.jpegWidth}x${info.jpegHeight}")
+                    }
                     continue
                 }
                 val cfg = if (colorFormat == ColorFormat.RGB_565 && info.downsample != 2) {

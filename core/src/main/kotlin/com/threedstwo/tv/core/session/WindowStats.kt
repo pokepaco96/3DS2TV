@@ -32,5 +32,10 @@ class WindowStats(private val capacity: Int = 256) {
         return Percentiles(count, q(0.50), q(0.95), q(0.99), scratch[count - 1])
     }
 
-    @Synchronized fun average(): Double? = if (count == 0) null else values.take(count).average()
+    @Synchronized fun average(): Double? {
+        if (count == 0) return null
+        var sum = 0.0
+        for (i in 0 until count) sum += values[i]
+        return sum / count
+    }
 }

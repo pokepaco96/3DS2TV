@@ -192,7 +192,7 @@ class DiagnosticsActivity : Activity() {
         if (nets.isEmpty()) appendLine("Red: sin red Wi-Fi/Ethernet")
         nets.forEachIndexed { i, n -> appendLine("Red${if (i == 0) " (usada)" else ""}: ${n.ip}/${n.prefixLength} por ${n.transport} (${n.iface ?: "?"})") }
         appendLine("Consola: ${s.consoleIp.ifBlank { "(sin IP)" }} · modo ${s.connectMode} · UDP vídeo ${s.viewerPort}")
-        appendLine("Perfil ${s.activePreset()} · calidad ${s.jpegQuality} · QoS ${s.qosMbps} Mbps · prioridad ${if (s.topPriority) "superior" else "inferior"} x${s.priorityFactor} (turbo 1 pant=${s.autoSingleScreenPriority})")
+        appendLine("Perfil ${s.profile} · calidad ${s.jpegQuality} (adaptativa=${s.adaptiveQuality}) · QoS ${s.qosMbps} Mbps · prioridad ${if (s.topPriority) "superior" else "inferior"} x${s.priorityFactor} (turbo 1 pant=${s.autoSingleScreenPriority})")
         appendLine("Decodificador ${s.colorFormat} · sync ${s.syncMode} · audio ${s.audioEnabled} · input ${s.inputRedirection}")
         appendLine("Pantallas ${s.layout.viewMode} ${s.layout.arrangement} inferiorPrimero=${s.layout.bottomFirst} rot=${s.layout.topRotation.degrees}/${s.layout.bottomRotation.degrees} filtro=${s.filter}")
         appendLine()

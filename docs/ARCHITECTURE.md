@@ -28,13 +28,14 @@
 3. **Descarte de pantallas ocultas + `FrameMailbox`**: en modos de pantalla única (`TOP_ONLY`/`BOTTOM_ONLY`) las tramas
    de la pantalla oculta no entran al decodificador (y con *Turbo pantalla única* se pide `priorityFactor = 0` a NTR-HR).
    `FrameMailbox` retiene como máximo **un frame pendiente por pantalla** (latencia acotada, sin colas que crezcan).
-4. **`FrameDecoder`** (hilo propio `THREAD_PRIORITY_URGENT_DISPLAY`): `BitmapFactory.decodeByteArray` con `inBitmap`
-   reutilizado en `RGB_565` (16-bit por defecto, mitad de ancho de banda que `ARGB_8888`, configurable a 32-bit).
+4. **`FrameDecoder`** (hilo propio `THREAD_PRIORITY_URGENT_DISPLAY`): validación rápida de cabecera SOF (`JpegHeader`,
+   ~22–33 ns sin asignar) + `BitmapFactory.decodeByteArray` con `inBitmap` reutilizado en `RGB_565` (16-bit por defecto,
+   mitad de ancho de banda que `ARGB_8888`, configurable a 32-bit).
 5. **`ScreenBuffers`**: pool de bitmaps por pantalla desacoplado de vsync; el decodificador nunca bloquea ni escribe el
    bitmap en uso por la GPU.
-6. **`StreamRenderer`** (`HandlerThread` con `Choreographer` en modo *VSync baja latencia*, o modo *Inmediato*): alinea el
-   dibujado con el refresco del televisor (`lockHardwareCanvas`, `Surface.setFrameRate(60f)` en API 30+), juntando superior
-   e inferior en una sola presentación por ciclo para evitar que el `BufferQueue` de SurfaceFlinger acumule 1–2 frames extra.
+6. **`StreamRenderer`** (`HandlerThread` con `RenderSyncMode.IMMEDIATE` por defecto para mínima latencia o
+   `VSYNC_LOW_LATENCY` vía `Choreographer` para agrupar superior e inferior en 1 dibujado por ciclo): `lockHardwareCanvas`,
+   `Surface.setFrameRate(60f)` en API 30+, matrices cacheadas por pantalla sin asignaciones por frame.
    `Paint.isFilterBitmap` = nearest (píxel) o bilineal.
 
 Métricas (`StreamStats`): FPS recibidos por pantalla, FPS mostrados (presentaciones con al menos un frame nuevo),

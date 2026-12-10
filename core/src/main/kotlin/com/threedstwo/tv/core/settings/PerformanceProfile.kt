@@ -9,17 +9,39 @@ package com.threedstwo.tv.core.settings
  */
 enum class PerformanceProfile(
     val label: String,
+    val summary: String,
     val jpegQuality: Int,
     val qosMbps: Int,
     /** Max audio queued in AudioTrack before old audio is dropped. */
     val audioMaxLatencyMs: Int,
 ) {
-    ULTRA_LOW_LATENCY("Ultra baja latencia (recomendado para jugar)", 70, 10, 60),
-    BALANCED("Equilibrado", 80, 12, 100),
-    QUALITY("Calidad", 90, 16, 150),
-    CUSTOM("Personalizado", -1, -1, 100),
+    ULTRA_LOW_LATENCY(
+        "Ultra baja latencia",
+        "JPEG 70 · 10 Mbps · Audio ≤60 ms (recomendado)",
+        70, 10, 60,
+    ),
+    BALANCED(
+        "Equilibrado",
+        "JPEG 80 · 12 Mbps · Audio ≤100 ms",
+        80, 12, 100,
+    ),
+    QUALITY(
+        "Calidad",
+        "JPEG 90 · 16 Mbps · Audio ≤150 ms",
+        90, 16, 150,
+    ),
+    CUSTOM(
+        "Personalizado",
+        "Ajustes manuales de calidad y QoS",
+        -1, -1, 100,
+    ),
     ;
 
     fun applyTo(s: AppSettings): AppSettings =
         if (this == CUSTOM) s.copy(profile = CUSTOM) else s.copy(profile = this, jpegQuality = jpegQuality, qosMbps = qosMbps)
+
+    companion object {
+        /** Built-in selectable profiles (excludes CUSTOM so D-pad cycling always applies a concrete preset). */
+        val SELECTABLE: List<PerformanceProfile> = listOf(ULTRA_LOW_LATENCY, BALANCED, QUALITY)
+    }
 }

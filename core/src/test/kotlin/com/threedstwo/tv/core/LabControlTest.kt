@@ -7,7 +7,9 @@ import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.session.ConnectionState
 import com.threedstwo.tv.core.session.StreamStats
 import com.threedstwo.tv.core.settings.AppSettings
+import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.PerformanceProfile
+import com.threedstwo.tv.core.settings.RenderSyncMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,6 +43,18 @@ class LabControlTest {
         val r = LabControl.applyOverrides(base, mapOf("ip" to "999.1.1.1", "quality" to "500", "audio" to "maybe", "bogus" to "x", "view" to "SIDE"))
         assertEquals(5, r.errors.size)
         assertEquals(base, r.settings)
+    }
+
+    @Test fun lowLatencyOverridesAreApplied() {
+        val r = LabControl.applyOverrides(
+            AppSettings(),
+            mapOf("color" to "ARGB_8888", "sync" to "VSYNC_LOW_LATENCY", "turbo" to "false", "hud_compact" to "false"),
+        )
+        assertTrue(r.errors.toString(), r.errors.isEmpty())
+        assertEquals(ColorFormat.ARGB_8888, r.settings.colorFormat)
+        assertEquals(RenderSyncMode.VSYNC_LOW_LATENCY, r.settings.syncMode)
+        assertFalse(r.settings.autoSingleScreenPriority)
+        assertFalse(r.settings.hudCompact)
     }
 
     @Test fun jsonIsFlatAndEscaped() {
