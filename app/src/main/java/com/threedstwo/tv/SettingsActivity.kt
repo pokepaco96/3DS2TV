@@ -5,9 +5,12 @@ import android.os.Bundle
 import com.threedstwo.tv.core.layout.Arrangement
 import com.threedstwo.tv.core.layout.Rotation
 import com.threedstwo.tv.core.layout.ViewMode
-import com.threedstwo.tv.core.settings.AppSettings
-import com.threedstwo.tv.core.settings.ScalingFilter
 import com.threedstwo.tv.core.session.ConnectMode
+import com.threedstwo.tv.core.settings.AppSettings
+import com.threedstwo.tv.core.settings.ColorFormat
+import com.threedstwo.tv.core.settings.RenderSyncMode
+import com.threedstwo.tv.core.settings.ScalingFilter
+import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.ui.OptionList
 import com.threedstwo.tv.ui.Ui
 
@@ -15,20 +18,71 @@ class SettingsActivity : Activity() {
     private lateinit var s: AppSettings
     private val app get() = ThreeDsTvApp.of(this)
 
+    private enum class HudDisplay(val label: String) {
+        OFF("Desactivado"),
+        COMPACT("Compacto (1 línea)"),
+        FULL("Completo + checklist"),
+    }
+
     private fun update(f: (AppSettings) -> AppSettings) {
         s = f(s)
         app.saveSettings(s)
+    }
+
+    private fun hudDisplay(): HudDisplay = when {
+        !s.showHud -> HudDisplay.OFF
+        s.hudCompact -> HudDisplay.COMPACT
+        else -> HudDisplay.FULL
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         s = app.loadSettings()
         val col = Ui.column(this).apply {
-            val p = Ui.dp(context, 48f)
-            setPadding(p * 3, p, p * 3, p)
+            val ph = Ui.dp(context, 72f)
+            val pv = Ui.dp(context, 34f)
+            setPadding(ph, pv, ph, pv)
         }
+        col.addView(
+            Ui.pageHeader(
+                this,
+                "Imagen y rendimiento",
+                "Optimiza baja latencia, FPS, pantallas y parámetros de NTR-HR",
+            ),
+        )
         val m = OptionList(this, col)
-        col.addView(Ui.title(this, "Ajustes"))
+
+        m.header("Rendimiento y baja latencia")
+        val firstRow = m.choice(
+            "Perfil de rendimiento",
+            StreamPreset.SELECTABLE,
+            { s.activePreset() },
+            { it.label },
+            subtitle = "Baja latencia reduce el peso JPEG y evita saturar el Wi-Fi de 2,4 GHz de la 3DS",
+        ) { p ->
+            update { it.withPreset(p) }
+            m.refreshAll()
+        }
+        m.choice(
+            "Sincronización TV",
+            RenderSyncMode.entries,
+            { s.syncMode },
+            { it.label },
+            subtitle = "VSync combina pantalla sup.+inf. en 1 dibujado y evita cola oculta en SurfaceFlinger",
+        ) { v -> update { it.copy(syncMode = v) } }
+        m.choice(
+            "Modo de color del decodificador",
+            ColorFormat.entries,
+            { s.colorFormat },
+            { it.label },
+            subtitle = "16-bit (RGB565) reduce a la mitad el ancho de banda de memoria y GPU",
+        ) { v -> update { it.copy(colorFormat = v) } }
+        m.toggle(
+            "Turbo en pantalla única",
+            { s.autoSingleScreenPriority },
+            subtitle = "En Solo superior / Solo inferior pide factor 0 a NTR-HR (hasta ~2× FPS)",
+        ) { v -> update { it.copy(autoSingleScreenPriority = v) } }
+
         m.header("Pantallas")
         m.choice("Mostrar", ViewMode.entries, { s.layout.viewMode }, { it.label }) { v -> update { it.copy(layout = it.layout.copy(viewMode = v)) } }
         m.choice("Diseño con ambas", Arrangement.entries, { s.layout.arrangement }, { it.label }) { v -> update { it.copy(layout = it.layout.copy(arrangement = v)) } }
@@ -41,35 +95,76 @@ class SettingsActivity : Activity() {
         m.choice("Filtro de escalado", ScalingFilter.entries, { s.filter }, { it.label }) { v -> update { it.copy(filter = v) } }
         m.toggle("Escalado entero (píxel perfecto)", { s.layout.integerScale }) { v -> update { it.copy(layout = it.layout.copy(integerScale = v)) } }
         m.choice("Margen de pantalla (overscan)", listOf(100, 95, 90, 85), { (s.layout.fill * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(fill = v / 100f)) } }
-        m.note("La imagen nunca se estira: se conserva la proporción de cada pantalla con bandas negras.")
+        m.note("La imagen nunca se estira: se conserva la proporción exacta de cada pantalla con bandas negras.")
 
-        m.header("Streaming (parámetros que acepta NTR-HR)")
-        m.choice("Conexión", ConnectMode.entries, { s.connectMode }, {
-            if (it == ConnectMode.ACTIVE) "Conectar a la consola (TCP 8000)" else "Pasivo: la consola inicia Remote Play"
-        }) { v -> update { it.copy(connectMode = v) } }
-        m.intRange("Calidad JPEG", 30..100 step 5, { s.jpegQuality }) { v -> update { it.copy(jpegQuality = v) } }
-        m.note("Recomendado 75–90. Más calidad = menos FPS.")
-        m.intRange("Ancho de banda (QoS)", 4..20, { s.qosMbps }, " Mbps") { v -> update { it.copy(qosMbps = v) } }
-        m.toggle("Prioridad pantalla superior", { s.topPriority }) { v -> update { it.copy(topPriority = v) } }
-        m.intRange("Factor de prioridad", 0..4, { s.priorityFactor }) { v -> update { it.copy(priorityFactor = v) } }
-        m.note("La pantalla prioritaria recibe N frames por cada frame de la otra. 0 = solo la prioritaria (máximos FPS).")
+        m.header("Streaming NTR-HR (ajuste manual)")
+        m.choice(
+            "Modo de conexión",
+            ConnectMode.entries,
+            { s.connectMode },
+            { if (it == ConnectMode.ACTIVE) "Activo (TCP 8000)" else "Pasivo (desde 3DS)" },
+        ) { v -> update { it.copy(connectMode = v) } }
+        m.intRange(
+            "Calidad JPEG",
+            30..100 step 5,
+            { s.jpegQuality },
+            subtitle = "Recomendado 65–80 para menos lag y más FPS",
+        ) { v ->
+            update { it.copy(jpegQuality = v) }
+            m.refreshAll()
+        }
+        m.intRange(
+            "Ancho de banda (QoS)",
+            4..20,
+            { s.qosMbps },
+            " Mbps",
+            subtitle = "Recomendado 10–14 Mbps en Wi-Fi 2,4 GHz para evitar saturación",
+        ) { v ->
+            update { it.copy(qosMbps = v) }
+            m.refreshAll()
+        }
+        m.toggle("Prioridad pantalla superior", { s.topPriority }) { v ->
+            update { it.copy(topPriority = v) }
+            m.refreshAll()
+        }
+        m.intRange(
+            "Factor de prioridad",
+            0..4,
+            { s.priorityFactor },
+            subtitle = "Frames prioritarios por cada frame secundario (0 = solo la prioritaria)",
+        ) { v ->
+            update { it.copy(priorityFactor = v) }
+            m.refreshAll()
+        }
         m.choice("Puerto UDP de vídeo", listOf(8001, 8002, 8003, 8004), { s.viewerPort }) { v -> update { it.copy(viewerPort = v) } }
         m.intRange("Reintentos de reconexión", 1..20, { s.maxReconnectAttempts }) { v -> update { it.copy(maxReconnectAttempts = v) } }
 
-        m.header("Audio (experimental, NTR-HR 0.3.8 o superior)")
-        m.toggle("Pedir audio DSP a la consola", { s.audioEnabled }) { v -> update { it.copy(audioEnabled = v) } }
+        m.header("Audio DSP (experimental, NTR-HR 0.3.8+)")
+        m.toggle(
+            "Pedir audio DSP a la consola",
+            { s.audioEnabled },
+            subtitle = "Solo juegos DSP (CSND no soportado). El audio no bloquea el vídeo",
+        ) { v -> update { it.copy(audioEnabled = v) } }
         m.intRange("Volumen en 3DS2TV", 0..100 step 10, { s.audioVolume }, " %") { v -> update { it.copy(audioVolume = v) } }
-        m.note("Solo audio DSP. Los juegos que usan CSND no tendrán audio. El vídeo funciona igual sin audio.")
 
-        m.header("Diagnóstico")
-        m.toggle("Mostrar HUD durante el juego", { s.showHud }) { v -> update { it.copy(showHud = v) } }
-        m.action("Restablecer todos los ajustes") {
+        m.header("HUD y restablecer")
+        m.choice("HUD durante el juego", HudDisplay.entries, { hudDisplay() }, { it.label }) { d ->
+            update {
+                when (d) {
+                    HudDisplay.OFF -> it.copy(showHud = false)
+                    HudDisplay.COMPACT -> it.copy(showHud = true, hudCompact = true)
+                    HudDisplay.FULL -> it.copy(showHud = true, hudCompact = false)
+                }
+            }
+        }
+        m.action("Restablecer todos los ajustes", subtitle = "Conserva tu IP de la consola y recientes") {
             val ip = s.consoleIp
-            s = AppSettings(consoleIp = ip)
+            val recent = s.recentIps
+            s = AppSettings(consoleIp = ip, recentIps = recent)
             app.saveSettings(s)
             m.refreshAll()
         }
         setContentView(Ui.scroll(this, col))
-        col.getChildAt(2)?.requestFocus()
+        firstRow.requestFocus()
     }
 }

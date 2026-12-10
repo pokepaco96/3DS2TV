@@ -65,4 +65,17 @@ class ConnectionChecklistTest {
         assertTrue(tcp.hint!!.contains("NO se aplican"))
         assertTrue(tcp.hint!!.contains("rechazada"))
     }
+
+    @Test fun tcpDroppedMidStreamWarnsThatSettingsDoNotApply() {
+        val d = SessionDiagnostics().apply {
+            tcpConnects = 1
+            remotePlayCommands = 1
+            tcpDroppedDuringStream = true
+            udpPacketsFromConsole = 500
+            videoPackets = 500
+        }
+        val tcp = eval(d, completed = 20, recent = true, presented = 20).getValue("ConexiónTCP")
+        assertEquals(Status.FAILED, tcp.status)
+        assertTrue(tcp.hint!!.contains("se cerró durante la emisión"))
+    }
 }

@@ -1,12 +1,17 @@
 package com.threedstwo.tv
 
 import android.app.Activity
+import android.content.Intent
+import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
@@ -36,18 +41,21 @@ import com.threedstwo.tv.core.ntr.FrameMailbox
 import com.threedstwo.tv.core.ntr.PacketKind
 import com.threedstwo.tv.core.ntr.Screen
 import com.threedstwo.tv.core.ntr.VideoFrameInfo
-import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.session.CheckItem
+import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.session.ConnectionChecklist
 import com.threedstwo.tv.core.session.ConnectionState
-import com.threedstwo.tv.core.session.SessionDiagnostics
 import com.threedstwo.tv.core.session.NtrSession
 import com.threedstwo.tv.core.session.RateMeter
 import com.threedstwo.tv.core.session.SessionConfig
+import com.threedstwo.tv.core.session.SessionDiagnostics
 import com.threedstwo.tv.core.session.StreamStats
 import com.threedstwo.tv.core.settings.AppSettings
+import com.threedstwo.tv.core.settings.ColorFormat
 import com.threedstwo.tv.core.settings.CursorStick
+import com.threedstwo.tv.core.settings.RenderSyncMode
 import com.threedstwo.tv.core.settings.ScalingFilter
+import com.threedstwo.tv.core.settings.StreamPreset
 import com.threedstwo.tv.input.GamepadTracker
 import com.threedstwo.tv.net.NetworkInfo
 import com.threedstwo.tv.stream.AudioPlayer
@@ -63,7 +71,7 @@ import java.util.Locale
  */
 class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDeviceListener {
     private lateinit var app: ThreeDsTvApp
-    private lateinit var settings: AppSettings
+    @Volatile private var settings: AppSettings = AppSettings()
     private val main = Handler(Looper.getMainLooper())
 
     // pipeline
@@ -74,6 +82,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     private var decoder: FrameDecoder? = null
     private val audio = AudioPlayer()
     private var sender: InputRedirectionSender? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     // input
     private val tracker = GamepadTracker()
@@ -87,11 +96,15 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     // views
     private lateinit var surface: SurfaceView
     private lateinit var statusPanel: LinearLayout
+    private lateinit var statusBadge: TextView
     private lateinit var statusText: TextView
+    private lateinit var statusRetryBtn: View
     private lateinit var hud: TextView
     private lateinit var toast: TextView
     private lateinit var menuScroll: ScrollView
     private lateinit var menu: OptionList
+    private lateinit var menuStatusPill: TextView
+    private lateinit var menuResumeBtn: View
     private var menuVisible = false
 
     // metrics
@@ -103,6 +116,13 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     @Volatile private var framesBottom = 0L
 
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkLost = false
+
+    private enum class HudDisplay(val label: String) {
+        OFF("Desactivado"),
+        COMPACT("Compacto (1 línea)"),
+        FULL("Completo + checklist"),
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,6 +134,11 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         tracker.preferredDescriptor = settings.preferredController
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !menuVisible) hideSystemUi()
+    }
+
     // ------------------------------------------------------------------ views
 
     private fun buildViews() {
@@ -123,15 +148,15 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         root.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         hud = TextView(this).apply {
-            setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0xAA000000.toInt())
-            textSize = 14f
-            typeface = android.graphics.Typeface.MONOSPACE
-            setPadding(Ui.dp(context, 10f), Ui.dp(context, 6f), Ui.dp(context, 10f), Ui.dp(context, 6f))
+            setTextColor(getColor(R.color.text))
+            setBackgroundResource(R.drawable.hud_bg)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setPadding(Ui.dp(context, 14f), Ui.dp(context, 8f), Ui.dp(context, 14f), Ui.dp(context, 8f))
             visibility = View.GONE
         }
         root.addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            setMargins(Ui.dp(this@StreamActivity, 24f), Ui.dp(this@StreamActivity, 16f), 0, 0)
+            setMargins(Ui.dp(this@StreamActivity, 28f), Ui.dp(this@StreamActivity, 20f), Ui.dp(this@StreamActivity, 28f), 0)
         })
 
         statusPanel = Ui.column(this).apply {
@@ -140,31 +165,39 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             setPadding(p, p, p, p)
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        statusText = Ui.text(this, "", 24f, R.color.text).apply { gravity = Gravity.CENTER }
-        statusPanel.addView(statusText)
-        statusPanel.addView(Ui.button(this, "Reintentar") { restartSession() })
-        statusPanel.addView(Ui.button(this, "Menú") { showMenu(true) })
-        statusPanel.addView(Ui.button(this, "Volver al inicio") { finish() })
-        root.addView(statusPanel, FrameLayout.LayoutParams(Ui.dp(this, 620f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        statusBadge = Ui.pill(this, "CONECTANDO", R.drawable.pill_value_bg, R.color.accent, 13f)
+        statusPanel.addView(statusBadge)
+        statusText = Ui.text(this, "", 18f, R.color.text).apply {
+            gravity = Gravity.START
+            setPadding(0, Ui.dp(context, 14f), 0, Ui.dp(context, 14f))
+        }
+        statusPanel.addView(statusText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        statusRetryBtn = Ui.primaryButton(this, "↻  Reintentar conexión") { restartSession() }
+        statusPanel.addView(statusRetryBtn)
+        statusPanel.addView(Ui.button(this, "⚙  Abrir menú de ajustes") { showMenu(true) })
+        statusPanel.addView(Ui.button(this, "◀  Volver al inicio") { finish() })
+        root.addView(statusPanel, FrameLayout.LayoutParams(Ui.dp(this, 660f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
-        toast = Ui.text(this, "", 20f, R.color.text).apply {
+        toast = Ui.text(this, "", 16f, R.color.text).apply {
             setBackgroundResource(R.drawable.panel_bg)
-            val p = Ui.dp(context, 14f)
-            setPadding(p * 2, p, p * 2, p)
+            setTypeface(typeface, Typeface.BOLD)
+            val ph = Ui.dp(context, 22f)
+            val pv = Ui.dp(context, 12f)
+            setPadding(ph, pv, ph, pv)
             visibility = View.GONE
         }
         root.addView(toast, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = Ui.dp(this@StreamActivity, 40f)
+            bottomMargin = Ui.dp(this@StreamActivity, 36f)
         })
 
         val menuCol = Ui.column(this).apply {
             setBackgroundResource(R.drawable.panel_bg)
-            val p = Ui.dp(context, 20f)
+            val p = Ui.dp(context, 22f)
             setPadding(p, p, p, p)
         }
         menuScroll = Ui.scroll(this, menuCol).apply { visibility = View.GONE }
-        root.addView(menuScroll, FrameLayout.LayoutParams(Ui.dp(this, 520f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END).apply {
-            setMargins(0, Ui.dp(this@StreamActivity, 24f), Ui.dp(this@StreamActivity, 24f), Ui.dp(this@StreamActivity, 24f))
+        root.addView(menuScroll, FrameLayout.LayoutParams(Ui.dp(this, 560f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END).apply {
+            setMargins(0, Ui.dp(this@StreamActivity, 22f), Ui.dp(this@StreamActivity, 24f), Ui.dp(this@StreamActivity, 22f))
         })
         menu = OptionList(this, menuCol)
         buildMenu()
@@ -187,56 +220,132 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     private fun applyVisualSettings() {
         renderer.layout = settings.layout
+        renderer.smooth = settings.filter == ScalingFilter.BILINEAR
+        renderer.syncMode = settings.syncMode
+        decoder?.colorFormat = settings.colorFormat
         if (cursorMode && settings.layout.viewMode == ViewMode.TOP_ONLY) {
             // Never send touches at a position the user cannot see.
             cursorMode = false
             renderer.cursor = null
         }
-        renderer.smooth = settings.filter == ScalingFilter.BILINEAR
         hud.visibility = if (settings.showHud) View.VISIBLE else View.GONE
         audio.setVolume(settings.audioVolume / 100f)
     }
 
+    private fun hudDisplay(): HudDisplay = when {
+        !settings.showHud -> HudDisplay.OFF
+        settings.hudCompact -> HudDisplay.COMPACT
+        else -> HudDisplay.FULL
+    }
+
     private fun buildMenu() {
         val m = menu
-        m.container.addView(Ui.title(this, "3DS2TV", 28f))
-        m.action("Volver al juego") { showMenu(false) }
+        val header = Ui.row(this).apply { setPadding(0, 0, 0, Ui.dp(context, 8f)) }
+        header.addView(Ui.title(this, "3DS2TV", 26f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        menuStatusPill = Ui.pill(this, "● Conectando", R.drawable.pill_value_bg, R.color.accent, 12f)
+        header.addView(menuStatusPill)
+        m.container.addView(header)
+
+        menuResumeBtn = m.action("▶  Volver al juego", primary = true) { showMenu(false) }
+
+        m.header("Rendimiento y baja latencia")
+        m.choice(
+            "Perfil rápido",
+            StreamPreset.SELECTABLE,
+            { settings.activePreset() },
+            { it.label },
+            subtitle = "Ajusta calidad JPEG, QoS y prioridad al instante",
+        ) { p ->
+            update { it.withPreset(p) }
+            m.refreshAll()
+            pushRequest()
+        }
+        m.choice(
+            "Sincronización TV",
+            RenderSyncMode.entries,
+            { settings.syncMode },
+            { it.label },
+            subtitle = "VSync junta ambas pantallas y evita cola en SurfaceFlinger",
+        ) { v -> update { it.copy(syncMode = v) } }
+        m.choice(
+            "Modo de color",
+            ColorFormat.entries,
+            { settings.colorFormat },
+            { it.label },
+            subtitle = "16-bit acelera la decodificación y reduce ancho de banda GPU",
+        ) { v -> update { it.copy(colorFormat = v) } }
+        m.toggle(
+            "Turbo pantalla única",
+            { settings.autoSingleScreenPriority },
+            subtitle = "Al ver solo 1 pantalla pide factor 0 a NTR-HR (hasta ~2× FPS)",
+        ) { v ->
+            update { it.copy(autoSingleScreenPriority = v) }
+            if (settings.layout.viewMode != ViewMode.BOTH) pushRequest()
+        }
+
         m.header("Pantallas")
-        m.choice("Mostrar", ViewMode.entries, { settings.layout.viewMode }, { it.label }) { v -> update { it.copy(layout = it.layout.copy(viewMode = v)) } }
+        m.choice("Mostrar", ViewMode.entries, { settings.layout.viewMode }, { it.label }) { v ->
+            val prev = settings.layout.viewMode
+            update { it.copy(layout = it.layout.copy(viewMode = v)) }
+            if (settings.autoSingleScreenPriority && prev != v) pushRequest()
+        }
         m.choice("Diseño", Arrangement.entries, { settings.layout.arrangement }, { it.label }) { v -> update { it.copy(layout = it.layout.copy(arrangement = v)) } }
-        m.toggle("Inferior primero (intercambiar)", { settings.layout.bottomFirst }) { v -> update { it.copy(layout = it.layout.copy(bottomFirst = v)) } }
+        m.toggle("Inferior primero", { settings.layout.bottomFirst }) { v -> update { it.copy(layout = it.layout.copy(bottomFirst = v)) } }
         m.choice("Rotación superior", Rotation.entries, { settings.layout.topRotation }, { "${it.degrees}°" }) { v -> update { it.copy(layout = it.layout.copy(topRotation = v)) } }
         m.choice("Rotación inferior", Rotation.entries, { settings.layout.bottomRotation }, { "${it.degrees}°" }) { v -> update { it.copy(layout = it.layout.copy(bottomRotation = v)) } }
-        m.choice("Tamaño inferior", listOf(50, 75, 100, 125, 150, 200), { (settings.layout.bottomScale * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(bottomScale = v / 100f)) } }
         m.choice("Tamaño superior", listOf(50, 75, 100, 125, 150, 200), { (settings.layout.topScale * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(topScale = v / 100f)) } }
+        m.choice("Tamaño inferior", listOf(50, 75, 100, 125, 150, 200), { (settings.layout.bottomScale * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(bottomScale = v / 100f)) } }
         m.intRange("Separación", 0..64 step 4, { settings.layout.gap }, " px") { v -> update { it.copy(layout = it.layout.copy(gap = v)) } }
         m.choice("Filtro", ScalingFilter.entries, { settings.filter }, { it.label }) { v -> update { it.copy(filter = v) } }
-        m.toggle("Escalado entero (píxel perfecto)", { settings.layout.integerScale }) { v -> update { it.copy(layout = it.layout.copy(integerScale = v)) } }
-        m.choice("Margen de pantalla", listOf(100, 95, 90, 85), { (settings.layout.fill * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(fill = v / 100f)) } }
+        m.toggle("Escalado entero", { settings.layout.integerScale }, subtitle = "Píxel perfecto sin escalado fraccional") { v -> update { it.copy(layout = it.layout.copy(integerScale = v)) } }
+        m.choice("Margen TV", listOf(100, 95, 90, 85), { (settings.layout.fill * 100).toInt() }, { "$it %" }) { v -> update { it.copy(layout = it.layout.copy(fill = v / 100f)) } }
 
-        m.header("Calidad (se envía a NTR-HR)")
-        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v -> update { it.copy(jpegQuality = v) }; pushRequest() }
-        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v -> update { it.copy(qosMbps = v) }; pushRequest() }
-        m.toggle("Prioridad pantalla superior", { settings.topPriority }) { v -> update { it.copy(topPriority = v) }; pushRequest() }
-        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }) { v -> update { it.copy(priorityFactor = v) }; pushRequest() }
-        m.note("Factor 0 = solo se emite la pantalla prioritaria.")
+        m.header("Calidad NTR-HR (manual)")
+        m.intRange("Calidad JPEG", 30..100 step 5, { settings.jpegQuality }) { v ->
+            update { it.copy(jpegQuality = v) }
+            m.refreshAll()
+            pushRequest()
+        }
+        m.intRange("Ancho de banda (QoS)", 4..20, { settings.qosMbps }, " Mbps") { v ->
+            update { it.copy(qosMbps = v) }
+            m.refreshAll()
+            pushRequest()
+        }
+        m.toggle("Prioridad superior", { settings.topPriority }) { v ->
+            update { it.copy(topPriority = v) }
+            m.refreshAll()
+            pushRequest()
+        }
+        m.intRange("Factor de prioridad", 0..4, { settings.priorityFactor }, subtitle = "0 = solo la pantalla prioritaria") { v ->
+            update { it.copy(priorityFactor = v) }
+            m.refreshAll()
+            pushRequest()
+        }
 
         m.header("Audio (DSP, experimental)")
         m.toggle("Audio en el TV", { settings.audioEnabled }) { v -> update { it.copy(audioEnabled = v) }; applyAudio(); pushRequest() }
         m.intRange("Volumen", 0..100 step 10, { settings.audioVolume }, " %") { v -> update { it.copy(audioVolume = v) } }
 
         m.header("Controles")
-        m.toggle("Input Redirection (Luma3DS)", { settings.inputRedirection }) { v -> update { it.copy(inputRedirection = v) }; applyInputRedirection() }
-        m.toggle("Cursor táctil activo", { cursorMode }) { v -> setCursorMode(v) }
-        m.choice("Cursor se mueve con", CursorStick.entries, { settings.cursorStick }, { it.label }) { v -> update { it.copy(cursorStick = v) } }
-        m.toggle("Mando de TV como control básico", { settings.tvRemoteAsPad }) { v -> update { it.copy(tvRemoteAsPad = v) } }
-        m.action("Configurar mando…") { startActivity(android.content.Intent(this, ControllerActivity::class.java)) }
+        m.toggle("Input Redirection", { settings.inputRedirection }, subtitle = "Envía el mando a Rosalina (UDP 4950)") { v -> update { it.copy(inputRedirection = v) }; applyInputRedirection() }
+        m.toggle("Cursor táctil", { cursorMode }) { v -> setCursorMode(v) }
+        m.choice("Mover cursor con", CursorStick.entries, { settings.cursorStick }, { it.label }) { v -> update { it.copy(cursorStick = v) } }
+        m.toggle("Mando TV como control", { settings.tvRemoteAsPad }) { v -> update { it.copy(tvRemoteAsPad = v) } }
+        m.action("Configurar mando y botones…") { startActivity(Intent(this, ControllerActivity::class.java)) }
 
-        m.header("Sesión")
-        m.toggle("HUD de diagnóstico", { settings.showHud }) { v -> update { it.copy(showHud = v) } }
-        m.action("Diagnóstico completo…") { startActivity(android.content.Intent(this, DiagnosticsActivity::class.java)) }
-        m.action("Reconectar") { restartSession(); showMenu(false) }
-        m.action("Desconectar y salir") { finish() }
+        m.header("Sesión y diagnóstico")
+        m.choice("HUD de métricas", HudDisplay.entries, { hudDisplay() }, { it.label }) { d ->
+            update {
+                when (d) {
+                    HudDisplay.OFF -> it.copy(showHud = false)
+                    HudDisplay.COMPACT -> it.copy(showHud = true, hudCompact = true)
+                    HudDisplay.FULL -> it.copy(showHud = true, hudCompact = false)
+                }
+            }
+        }
+        m.action("Diagnóstico y logs…") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
+        m.action("↻  Reconectar ahora") { restartSession(); showMenu(false) }
+        m.action("◀  Desconectar y salir") { finish() }
     }
 
     private fun showMenu(show: Boolean) {
@@ -245,14 +354,14 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         if (show) {
             menu.refreshAll()
             sender?.neutralize()
-            menuScroll.post { (menu.container.getChildAt(1))?.requestFocus() }
+            menuScroll.post { menuResumeBtn.requestFocus() }
         } else {
             surface.requestFocus()
             hideSystemUi()
         }
     }
 
-    private fun showToast(text: String, ms: Long = 2500) {
+    private fun showToast(text: String, ms: Long = 2600) {
         toast.text = text
         toast.visibility = View.VISIBLE
         main.removeCallbacks(hideToast)
@@ -269,7 +378,11 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         tracker.preferredDescriptor = settings.preferredController
         applyVisualSettings()
         menu.refreshAll()
-        decoder = FrameDecoder(mailbox, buffers).also { it.start() }
+        acquireWifiLock()
+        decoder = FrameDecoder(mailbox, buffers).also {
+            it.colorFormat = settings.colorFormat
+            it.start()
+        }
         renderer.start()
         startSession()
         getSystemService(InputManager::class.java)?.registerInputDeviceListener(this, main)
@@ -288,6 +401,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         renderer.stop()
         decoder?.stop()
         decoder = null
+        releaseWifiLock()
         SessionProbe.state = ConnectionState.DISCONNECTED
         super.onStop()
     }
@@ -296,8 +410,45 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         // Never leave buttons pressed on the console when we lose focus.
         tracker.reset()
         remoteHeld.clear()
+        comboStart = 0L
         sender?.neutralize()
         super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLock() {
+        try {
+            val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "3DS2TV:LowLatencyStream").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            AppLog.i("WifiLock baja latencia activado")
+        } catch (e: Exception) {
+            AppLog.w("No se pudo activar WifiLock: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        wifiLock = null
+    }
+
+    private fun boostRealtimeThread(name: String) {
+        if (name == "ntr-udp" || name == "input-redirection") {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun startSession() {
@@ -311,8 +462,12 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         framesTop = 0; framesBottom = 0
         buffers.clear()
         mailbox.clear()
-        AppLog.i("Sesión: modo=${cfg.mode} consola=${ip ?: "(aprender)"} puerto UDP=${cfg.viewerPort} calidad=${cfg.request.jpegQuality} QoS=${cfg.request.qosMbps}Mbps audio=${cfg.request.audio}")
-        session = NtrSession(cfg, this).also { it.start() }
+        AppLog.i(
+            "Sesión: modo=${cfg.mode} consola=${ip ?: "(aprender)"} UDP=${cfg.viewerPort} " +
+                "calidad=${cfg.request.jpegQuality} QoS=${cfg.request.qosMbps}Mbps prio=${cfg.request.priorityFactor} " +
+                "audio=${cfg.request.audio} color=${settings.colorFormat} sync=${settings.syncMode}",
+        )
+        session = NtrSession(cfg, this, ::boostRealtimeThread).also { it.start() }
         applyAudio()
         applyInputRedirection()
     }
@@ -334,10 +489,13 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     private fun pushRequest() {
         val s = session ?: return
+        if (settings.connectMode == ConnectMode.PASSIVE) {
+            showToast("Modo pasivo: cambia calidad/QoS desde el menú NTR-HR de la 3DS (X+Y).", 4000)
+            return
+        }
         s.updateRequest(settings.remotePlayRequest())
-        if (s.diagnostics.tcpConnects == 0L) {
-            // Without the TCP control channel NTR-HR never receives these values.
-            showToast("Sin conexión TCP con NTR-HR: este cambio no llega a la consola. Cámbialo en la 3DS (X+Y → Remote Play).", 5000)
+        if (!s.controlConnected) {
+            showToast("Intentando reabrir TCP 8000 para aplicar el cambio en la 3DS…", 2600)
         }
     }
 
@@ -351,7 +509,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             if (sender?.consoleAddress != ip) {
                 sender?.stop()
                 sender = try {
-                    InputRedirectionSender(ip).also { it.start() }
+                    InputRedirectionSender(ip, onThreadStart = ::boostRealtimeThread).also { it.start() }
                 } catch (e: Exception) {
                     AppLog.e("Input redirection", e)
                     null
@@ -373,6 +531,10 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
 
     override fun onVideoFrame(info: VideoFrameInfo, data: ByteArray, length: Int) {
         if (info.screen == Screen.TOP) framesTop++ else framesBottom++
+        // Do not waste CPU decoding or GPU drawing a screen hidden by the current view mode.
+        val mode = settings.layout.viewMode
+        if (mode == ViewMode.TOP_ONLY && info.screen == Screen.BOTTOM) return
+        if (mode == ViewMode.BOTTOM_ONLY && info.screen == Screen.TOP) return
         mailbox.offer(info, data, length)
     }
 
@@ -383,9 +545,19 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     override fun onConsoleAddressLearned(ip: String) {
         AppLog.i("Consola detectada en $ip")
         main.post {
-            update { it.copy(consoleIp = ip) }
+            update { it.rememberConsoleIp(ip) }
             applyInputRedirection()
             showToast("Consola detectada: $ip")
+        }
+    }
+
+    override fun onControlUpdateFailed(reason: String) {
+        AppLog.w("No se pudo enviar cambio a NTR-HR por TCP 8000: $reason")
+        main.post {
+            showToast(
+                "Sin canal TCP con NTR-HR ($reason): este ajuste no llegó a la consola. Cámbialo en la 3DS (X+Y → Remote Play).",
+                5000,
+            )
         }
     }
 
@@ -398,23 +570,34 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             return
         }
         statusPanel.visibility = View.VISIBLE
-        val color = when (state) {
-            ConnectionState.ERROR -> R.color.error
-            ConnectionState.RECONNECTING -> R.color.warn
-            else -> R.color.text
+        val (badgeBg, badgeColor) = when (state) {
+            ConnectionState.ERROR -> R.drawable.badge_err to R.color.error
+            ConnectionState.RECONNECTING -> R.drawable.badge_warn to R.color.warn
+            else -> R.drawable.pill_value_bg to R.color.accent
         }
-        statusText.setTextColor(getColor(color))
+        statusBadge.text = state.label.uppercase(Locale.getDefault())
+        statusBadge.setBackgroundResource(badgeBg)
+        statusBadge.setTextColor(getColor(badgeColor))
+
         val ip = settings.consoleIp.ifBlank { "—" }
         statusText.text = buildString {
-            append(state.label)
-            if (state == ConnectionState.CONNECTING || state == ConnectionState.CONNECTED) append("\n3DS: $ip")
-            detail?.let { append("\n\n").append(it) }
-            if (state == ConnectionState.SEARCHING) {
-                NetworkInfo.local(this@StreamActivity)?.let { append("\n\nViewer IP para NTR-HR: ${it.ip}  ·  puerto ${settings.viewerPort}") }
+            if (state == ConnectionState.CONNECTING || state == ConnectionState.CONNECTED) {
+                append("Consola 3DS: $ip  ·  UDP ${settings.viewerPort}")
             }
+            detail?.let {
+                if (isNotEmpty()) append("\n")
+                append(it)
+            }
+            if (state == ConnectionState.SEARCHING) {
+                NetworkInfo.local(this@StreamActivity)?.let {
+                    if (isNotEmpty()) append("\n\n")
+                    append("Viewer IP para NTR-HR: ${it.ip}  ·  puerto ${settings.viewerPort}")
+                }
+            }
+            if (isNotEmpty()) append("\n\n")
+            append(ConnectionChecklist.format(checklist()))
         }
-        statusText.append("\n\n" + ConnectionChecklist.format(checklist()))
-        if (!menuVisible && statusPanel.findFocus() == null) statusPanel.getChildAt(1)?.requestFocus()
+        if (!menuVisible && statusPanel.findFocus() == null) statusRetryBtn.requestFocus()
     }
 
     private fun checklist(): List<CheckItem> {
@@ -445,7 +628,6 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         val isGamepad = GamepadTracker.isGameControllerEvent(event)
         if (menuVisible || statusPanel.visibility == View.VISIBLE) {
             if (isGamepad) {
-                // Menu hot key closes the menu; everything else navigates (Android maps A->select, B->back).
                 val c = GamepadTracker.controlFor(code)
                 if (c != null && settings.mapping.actionFor(c) == Action.OPEN_MENU && menuVisible) {
                     if (event.action == KeyEvent.ACTION_UP) showMenu(false)
@@ -492,7 +674,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!menuVisible && tracker.onMotion(event)) {
+        if (!menuVisible && statusPanel.visibility != View.VISIBLE && tracker.onMotion(event)) {
             onPadChanged()
             return true
         }
@@ -505,9 +687,28 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         return p
     }
 
+    /** Evaluates Select+Start 1 s hold timer; returns true if the menu was opened. */
+    private fun checkMenuCombo(held: Set<PadControl>): Boolean {
+        val combo = PadControl.SELECT in held && PadControl.START in held
+        if (combo) {
+            val now = SystemClock.uptimeMillis()
+            if (comboStart == 0L) {
+                comboStart = now
+            } else if (now - comboStart >= 1000L) {
+                comboStart = 0L
+                sender?.neutralize()
+                showMenu(true)
+                return true
+            }
+        } else {
+            comboStart = 0L
+        }
+        return false
+    }
+
     /** Maps the current controller state and sends it (called on every input event and every tick). */
     private fun onPadChanged() {
-        if (menuVisible) return
+        if (menuVisible || statusPanel.visibility == View.VISIBLE) return
         var pad = padSnapshot()
         val s = settings
         var mapping = s.mapping
@@ -538,18 +739,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         }
         if (r.app.toggleTouchCursor && !lastActions.toggleTouchCursor) setCursorMode(!cursorMode)
         lastActions = r.app
-        // Select + Start held for 1 s also opens the menu
-        val held = pad.effectiveHeld()
-        val combo = PadControl.SELECT in held && PadControl.START in held
-        if (combo) {
-            if (comboStart == 0L) comboStart = SystemClock.uptimeMillis()
-            else if (SystemClock.uptimeMillis() - comboStart > 1000) {
-                comboStart = 0L
-                sender?.neutralize()
-                showMenu(true)
-                return
-            }
-        } else comboStart = 0L
+        if (checkMenuCombo(pad.effectiveHeld())) return
 
         renderer.cursorPressed = r.app.touchPressed && cursorMode
         sender?.update(r.frame)
@@ -566,28 +756,34 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         showToast(if (on) "Cursor táctil ON: mueve con ${settings.cursorStick.label}, toca con ${settings.touchButton.label}" else "Cursor táctil OFF")
     }
 
-    /** ~60 Hz: moves the touch cursor and refreshes the state sent to the console. */
+    /** ~60 Hz: moves the touch cursor and checks Select+Start hold combo even when held still. */
     private val tick = object : Runnable {
         override fun run() {
             val now = System.nanoTime()
             val dt = ((now - lastTickNanos) / 1e9f).coerceIn(0f, 0.1f)
             lastTickNanos = now
-            if (cursorMode && !menuVisible) {
+            if (!menuVisible && statusPanel.visibility != View.VISIBLE) {
                 val p = padSnapshot()
-                val (dx, dy) = when (settings.cursorStick) {
-                    CursorStick.RIGHT_STICK -> StickMath.shape(p.rightX, p.rightY, 0.15f, 1f)
-                    CursorStick.LEFT_STICK -> StickMath.shape(p.leftX, p.leftY, 0.15f, 1f)
-                    CursorStick.DPAD -> {
-                        val h = p.effectiveHeld()
-                        val x = (if (PadControl.DPAD_RIGHT in h) 1f else 0f) - (if (PadControl.DPAD_LEFT in h) 1f else 0f)
-                        val y = (if (PadControl.DPAD_DOWN in h) 1f else 0f) - (if (PadControl.DPAD_UP in h) 1f else 0f)
-                        x to y
-                    }
+                if (comboStart != 0L && checkMenuCombo(p.effectiveHeld())) {
+                    main.postDelayed(this, 16)
+                    return
                 }
-                if (dx != 0f || dy != 0f) {
-                    cursor.move(dx, dy, dt, settings.cursorSpeed.toFloat(), settings.layout.bottomRotation)
-                    renderer.cursor = cursor.x to cursor.y
-                    onPadChanged()
+                if (cursorMode) {
+                    val (dx, dy) = when (settings.cursorStick) {
+                        CursorStick.RIGHT_STICK -> StickMath.shape(p.rightX, p.rightY, 0.15f, 1f)
+                        CursorStick.LEFT_STICK -> StickMath.shape(p.leftX, p.leftY, 0.15f, 1f)
+                        CursorStick.DPAD -> {
+                            val h = p.effectiveHeld()
+                            val x = (if (PadControl.DPAD_RIGHT in h) 1f else 0f) - (if (PadControl.DPAD_LEFT in h) 1f else 0f)
+                            val y = (if (PadControl.DPAD_DOWN in h) 1f else 0f) - (if (PadControl.DPAD_UP in h) 1f else 0f)
+                            x to y
+                        }
+                    }
+                    if (dx != 0f || dy != 0f) {
+                        cursor.move(dx, dy, dt, settings.cursorSpeed.toFloat(), settings.layout.bottomRotation)
+                        renderer.cursor = cursor.x to cursor.y
+                        onPadChanged()
+                    }
                 }
             }
             main.postDelayed(this, 16)
@@ -605,6 +801,7 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
     override fun onInputDeviceRemoved(deviceId: Int) {
         if (tracker.onDeviceRemoved(deviceId)) {
             sender?.neutralize() // release every button on the 3DS immediately
+            comboStart = 0L
             AppLog.w("Mando activo desconectado; entradas liberadas")
             showToast("Mando desconectado: botones liberados")
         }
@@ -618,12 +815,30 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onLost(network: Network) {
+                networkLost = true
                 AppLog.w("Red perdida")
                 main.post { showToast("Red perdida: esperando reconexión…", 4000) }
             }
 
             override fun onAvailable(network: Network) {
                 AppLog.i("Red disponible")
+                if (networkLost) {
+                    networkLost = false
+                    main.post {
+                        val s = session
+                        when (s?.state) {
+                            ConnectionState.ERROR -> {
+                                showToast("Red recuperada: reconectando…")
+                                restartSession()
+                            }
+                            ConnectionState.RECONNECTING -> {
+                                showToast("Red recuperada: reintentando…")
+                                s.reconnectNow()
+                            }
+                            else -> {}
+                        }
+                    }
+                }
             }
         }
         try {
@@ -681,7 +896,27 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             audio = audioState,
             input = inputState,
             controller = controller,
+            framesCompleted = st?.framesCompleted ?: 0,
+            controlConnected = s?.controlConnected ?: false,
         )
+    }
+
+    private fun updateMenuStatusPill(st: StreamStats) {
+        val (text, bg, color) = when {
+            st.state == ConnectionState.STREAMING && st.controlConnected ->
+                Triple("● ${st.displayedFps.toInt()} fps · TCP OK", R.drawable.pill_on_bg, R.color.ok)
+            st.state == ConnectionState.STREAMING && settings.connectMode == ConnectMode.PASSIVE ->
+                Triple("● ${st.displayedFps.toInt()} fps · Pasivo", R.drawable.pill_on_bg, R.color.ok)
+            st.state == ConnectionState.STREAMING ->
+                Triple("⚠ ${st.displayedFps.toInt()} fps · Sin TCP", R.drawable.badge_warn, R.color.warn)
+            st.state == ConnectionState.ERROR ->
+                Triple("✖ Error", R.drawable.badge_err, R.color.error)
+            else ->
+                Triple("… ${st.state.label}", R.drawable.pill_value_bg, R.color.accent)
+        }
+        menuStatusPill.text = text
+        menuStatusPill.setBackgroundResource(bg)
+        menuStatusPill.setTextColor(getColor(color))
     }
 
     private val hudUpdater = object : Runnable {
@@ -693,21 +928,43 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
             SessionProbe.decodedFrames = decoder?.decoded ?: 0
             SessionProbe.decodeErrors = decoder?.errors ?: 0
             SessionProbe.surfaceWidth = surface.width
-            if (settings.showHud) hud.text = formatStats(st) + "\n\n" + ConnectionChecklist.format(checklist())
-            // keep the checklist in the status panel live while not streaming
+            if (settings.showHud) {
+                hud.text = if (settings.hudCompact) {
+                    formatCompactStats(st, settings.connectMode)
+                } else {
+                    formatStats(st) + "\n\n" + ConnectionChecklist.format(checklist())
+                }
+            }
+            if (menuVisible) updateMenuStatusPill(st)
             if (statusPanel.visibility == View.VISIBLE) session?.let { renderState(it.state, it.stateDetail) }
             main.postDelayed(this, 500)
         }
     }
 
     companion object {
+        fun formatCompactStats(st: StreamStats, mode: ConnectMode): String {
+            fun f1(v: Double?) = v?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
+            val mbps = String.format(Locale.US, "%.1f", st.kbps / 1000.0)
+            val loss = String.format(Locale.US, "%.1f%%", st.incompletePercent)
+            val tcp = when {
+                mode == ConnectMode.PASSIVE -> "PASIVO"
+                st.controlConnected -> "TCP OK"
+                else -> "SIN TCP"
+            }
+            return "TOP ${st.receivedFpsTop.toInt()} · BOT ${st.receivedFpsBottom.toInt()} · TV ${st.displayedFps.toInt()} fps  |  " +
+                "$mbps Mbps  |  dec ${f1(st.decodeMsAvg)} ms · disp ${f1(st.receiveToDisplayMsAvg)} ms  |  perd $loss  |  $tcp"
+        }
+
         fun formatStats(st: StreamStats): String = buildString {
             fun f(v: Double?) = v?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
-            appendLine("Estado: ${st.state.label}  ·  ${st.transport}")
+            appendLine("Estado: ${st.state.label}  ·  ${st.transport}  ·  TCP ${if (st.controlConnected) "conectado" else "cerrado"}")
             appendLine("FPS recibidos  sup ${f(st.receivedFpsTop)}  inf ${f(st.receivedFpsBottom)}")
             appendLine("FPS mostrados (frames nuevos) ${f(st.displayedFps)}")
             appendLine("Bitrate ${f(st.kbps)} kbit/s")
-            appendLine("Frames incompletos ${st.framesIncomplete}  descartados ${st.framesDroppedBeforeDecode}  errores ${st.framesDecodeErrors}")
+            appendLine(
+                "Frames ok ${st.framesCompleted}  incompletos ${st.framesIncomplete} (${f(st.incompletePercent)}%)  " +
+                    "descartados ${st.framesDroppedBeforeDecode}  errores ${st.framesDecodeErrors}",
+            )
             appendLine("Decodificación ${f(st.decodeMsAvg)} ms  ·  recepción→pantalla ${f(st.receiveToDisplayMsAvg)} ms")
             appendLine("Audio: ${st.audio}")
             appendLine("Input: ${st.input}")
@@ -715,4 +972,3 @@ class StreamActivity : Activity(), NtrSession.Listener, InputManager.InputDevice
         }
     }
 }
-

@@ -33,21 +33,22 @@ class ScreenBuffers {
     private fun Slot.isFree(b: Bitmap) = b !== front && b !== inUse && reserved.none { it === b }
 
     /**
-     * A w x h bitmap the decoder may write into: never FRONT, never the one being drawn, never one
-     * already acquired for this frame. Stays reserved until the next [publish]/[cancel] of that screen.
+     * A w x h bitmap with [config] the decoder may write into: never FRONT, never the one being
+     * drawn, never one already acquired for this frame. Stays reserved until the next
+     * [publish]/[cancel] of that screen.
      */
-    fun acquire(screen: Screen, w: Int, h: Int): Bitmap {
+    fun acquire(screen: Screen, w: Int, h: Int, config: Bitmap.Config = Bitmap.Config.ARGB_8888): Bitmap {
         synchronized(lock) {
             val s = slots[screen.ordinal]
             for (b in s.pool) {
-                if (b.width == w && b.height == h && b.isMutable && s.isFree(b)) {
+                if (b.width == w && b.height == h && b.config == config && b.isMutable && !b.isRecycled && s.isFree(b)) {
                     s.reserved.add(b)
                     return b
                 }
             }
-            // Forget pooled bitmaps of another size that nobody holds (resolution change).
-            s.pool.removeAll { (it.width != w || it.height != h) && s.isFree(it) }
-            return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+            // Forget pooled bitmaps of another size or color config that nobody holds.
+            s.pool.removeAll { (it.width != w || it.height != h || it.config != config || it.isRecycled) && s.isFree(it) }
+            return Bitmap.createBitmap(w, h, config).also {
                 s.pool.add(it)
                 s.reserved.add(it)
             }

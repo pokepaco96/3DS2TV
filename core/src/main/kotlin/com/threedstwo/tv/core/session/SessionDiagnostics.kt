@@ -17,6 +17,7 @@ class SessionDiagnostics {
     @Volatile var lastForeignSource: String? = null
         private set
     @Volatile var lastTcpError: String? = null
+    @Volatile var tcpDroppedDuringStream = false
 
     fun noteForeign(ip: String) {
         foreignNtrPackets++
@@ -28,6 +29,7 @@ class SessionDiagnostics {
         remotePlayCommands = 0; udpPacketsFromConsole = 0; videoPackets = 0; foreignNtrPackets = 0
         lastForeignSource = null
         lastTcpError = null
+        tcpDroppedDuringStream = false
     }
 }
 
@@ -62,6 +64,8 @@ object ConnectionChecklist {
         val items = mutableListOf<CheckItem>()
         if (i.mode == ConnectMode.ACTIVE) {
             items += when {
+                d.tcpConnects > 0 && d.tcpDroppedDuringStream && i.framesCompleted > 0 -> CheckItem("Conexión TCP 8000 con NTR-HR", failed,
+                    "El canal TCP se cerró durante la emisión: el vídeo continúa, pero los cambios de calidad/QoS/audio no se aplican hasta reconectar.")
                 d.tcpConnects > 0 -> CheckItem("Conexión TCP 8000 con NTR-HR", ok)
                 d.tcpFailures > 0 && i.framesCompleted > 0 -> CheckItem("Conexión TCP 8000 con NTR-HR", failed,
                     "La imagen llega porque la consola ya está emitiendo, pero 3DS2TV no puede enviarle órdenes" +

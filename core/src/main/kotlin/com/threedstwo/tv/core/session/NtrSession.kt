@@ -33,12 +33,14 @@ import java.net.SocketTimeoutException
 class NtrSession(
     initialConfig: SessionConfig,
     private val listener: Listener,
+    private val onThreadStart: ((String) -> Unit)? = null,
 ) {
     interface Listener {
         fun onStateChanged(state: ConnectionState, detail: String?)
         fun onVideoFrame(info: VideoFrameInfo, data: ByteArray, length: Int)
         fun onAudioFrame(pcm: ByteArray, offset: Int, silenceFramesBefore: Int) {}
         fun onConsoleAddressLearned(ip: String) {}
+        fun onControlUpdateFailed(reason: String) {}
         fun onLog(message: String) {}
     }
 
@@ -49,6 +51,9 @@ class NtrSession(
     @Volatile var stateDetail: String? = null
         private set
     @Volatile var unsupportedKind: PacketKind? = null
+        private set
+    /** True only while the TCP 8000 control socket is currently open and active. */
+    @Volatile var controlConnected: Boolean = false
         private set
 
     private val assembler = JpegFrameAssembler(listener = { info, data, len ->
@@ -88,6 +93,8 @@ class NtrSession(
     private var udpThread: Thread? = null
     private var controlThread: Thread? = null
     private val lock = Object()
+    private val controlWake = Object()
+    private var controlSignaled = false
 
     fun start() {
         synchronized(lock) {
@@ -121,6 +128,7 @@ class NtrSession(
         }
         lastVideoNanos = 0L
         candidateAddress = null
+        controlConnected = false
         diagnostics.reset()
         assembler.reset()
         audioSequencer.reset()
@@ -145,6 +153,7 @@ class NtrSession(
         // are short even when called from the Android main thread.
         udpSocket?.close()
         controlSocket?.let { try { it.close() } catch (_: IOException) {} }
+        wakeControl()
         controlThread?.interrupt()
         try {
             udpThread?.join(500)
@@ -153,13 +162,25 @@ class NtrSession(
             Thread.currentThread().interrupt()
         }
         udpSocket = null
+        controlConnected = false
         setState(ConnectionState.DISCONNECTED, null)
     }
 
-    /** Applies new quality/priority settings; re-sent to the console on the live TCP connection. */
+    /** Applies new quality/priority settings; re-sent immediately on the live TCP channel (or triggers a quick TCP reconnect). */
     fun updateRequest(request: RemotePlayRequest) {
         config = config.copy(request = request.copy(viewerPort = config.viewerPort))
         pendingRequest = config.request
+        wakeControl()
+    }
+
+    /** Wakes the control loop immediately (e.g. skip reconnect backoff when Wi-Fi returns). */
+    fun reconnectNow() = wakeControl()
+
+    private fun wakeControl() {
+        synchronized(controlWake) {
+            controlSignaled = true
+            controlWake.notifyAll()
+        }
     }
 
     fun consoleIp(): String? = consoleAddress?.hostAddress
@@ -179,6 +200,7 @@ class NtrSession(
     // ---------------------------------------------------------------- UDP
 
     private fun udpLoop() {
+        onThreadStart?.invoke("ntr-udp")
         val sock = udpSocket ?: return
         val buf = ByteArray(2048)
         val packet = DatagramPacket(buf, buf.size)
@@ -257,15 +279,27 @@ class NtrSession(
     }
 
     private fun sleepMs(ms: Long): Boolean {
+        if (ms <= 0) return running
         return try {
-            Thread.sleep(ms)
+            synchronized(controlWake) {
+                if (!running) return false
+                if (controlSignaled) {
+                    controlSignaled = false
+                    return running
+                }
+                controlWake.wait(ms)
+                controlSignaled = false
+            }
             running
         } catch (_: InterruptedException) {
             false
         }
     }
 
+    private enum class MonitorExit { VIDEO_LOST, UPDATE_REQUESTED, STOPPED }
+
     private fun controlLoop() {
+        onThreadStart?.invoke("ntr-control")
         val passive = config.mode == ConnectMode.PASSIVE
         if (passive) {
             setState(ConnectionState.SEARCHING, "Inicia Remote Play desde el menú NTR-HR (X+Y) con Viewer IP = este dispositivo")
@@ -274,17 +308,32 @@ class NtrSession(
         }
         var attempt = 0
         while (running) {
-            setState(if (attempt == 0) ConnectionState.CONNECTING else ConnectionState.RECONNECTING,
-                if (attempt == 0) null else "Intento $attempt de ${config.maxReconnectAttempts}")
+            val isSilentTcpRetry = videoAgeMs() < config.videoTimeoutMs && pendingRequest != null
+            if (!isSilentTcpRetry) {
+                setState(if (attempt == 0) ConnectionState.CONNECTING else ConnectionState.RECONNECTING,
+                    if (attempt == 0) null else "Intento $attempt de ${config.maxReconnectAttempts}")
+            }
             val control = connect()
             if (control == null) {
                 if (!running) break
                 if (videoAgeMs() < config.videoTimeoutMs) {
                     // NFC patch / console-started stream: video flows even if TCP 8000 is closed.
+                    if (isSilentTcpRetry) {
+                        pendingRequest = null
+                        listener.onControlUpdateFailed(diagnostics.lastTcpError ?: "puerto TCP 8000 cerrado")
+                    }
                     setState(ConnectionState.STREAMING, "Sin canal TCP; recibiendo vídeo")
-                    if (!monitorWithoutControl()) break
-                    attempt = 0
-                    continue
+                    when (monitorWithoutControl()) {
+                        MonitorExit.STOPPED -> break
+                        MonitorExit.UPDATE_REQUESTED -> {
+                            attempt = 0
+                            continue
+                        }
+                        MonitorExit.VIDEO_LOST -> {
+                            attempt = 0
+                            continue
+                        }
+                    }
                 }
                 attempt++
                 if (attempt > config.maxReconnectAttempts) {
@@ -303,6 +352,10 @@ class NtrSession(
                 Outcome.UNSUPPORTED -> {
                     setState(ConnectionState.ERROR, unsupportedMessage())
                     break
+                }
+                Outcome.RECONNECT_CONTROL -> {
+                    attempt = 0
+                    continue
                 }
                 Outcome.LOST -> {
                     reconnections++
@@ -355,15 +408,16 @@ class NtrSession(
         }
     }
 
-    private fun monitorWithoutControl(): Boolean {
+    private fun monitorWithoutControl(): MonitorExit {
         while (running) {
-            if (videoAgeMs() >= config.videoTimeoutMs) return true
-            if (!sleepMs(100)) return false
+            if (videoAgeMs() >= config.videoTimeoutMs) return MonitorExit.VIDEO_LOST
+            if (pendingRequest != null) return MonitorExit.UPDATE_REQUESTED
+            if (!sleepMs(100)) return MonitorExit.STOPPED
         }
-        return false
+        return MonitorExit.STOPPED
     }
 
-    private enum class Outcome { LOST, NO_VIDEO, UNSUPPORTED, STOPPED }
+    private enum class Outcome { LOST, NO_VIDEO, UNSUPPORTED, RECONNECT_CONTROL, STOPPED }
 
     private fun connect(): Control? {
         val addr = consoleAddress ?: return null
@@ -444,6 +498,8 @@ class NtrSession(
         }, "ntr-tcp-reader").apply { isDaemon = true; start() }
 
         try {
+            controlConnected = true
+            diagnostics.tcpDroppedDuringStream = false
             pendingRequest = null
             if (!send(c, config.request.toPacket(c.seq++))) return Outcome.LOST
             diagnostics.remotePlayCommands++
@@ -473,16 +529,29 @@ class NtrSession(
                 }
                 pendingRequest?.let {
                     pendingRequest = null
-                    if (!send(c, it.toPacket(c.seq++))) return if (everStreamed) Outcome.LOST else Outcome.NO_VIDEO
+                    if (!alive.get() || !send(c, it.toPacket(c.seq++))) {
+                        if (age < config.videoTimeoutMs) {
+                            pendingRequest = it
+                            diagnostics.tcpDroppedDuringStream = true
+                            return Outcome.RECONNECT_CONTROL
+                        }
+                        return if (everStreamed) Outcome.LOST else Outcome.NO_VIDEO
+                    }
                     diagnostics.remotePlayCommands++
                 }
                 if ((now - lastHeartbeat) / 1_000_000 >= config.heartbeatIntervalMs) {
                     lastHeartbeat = now
                     if (!send(c, NtrControlPacket.heartbeat(c.seq++)) || !alive.get()) {
                         // TCP dropped. If video still flows keep going without control channel.
+                        controlConnected = false
                         if (age < config.videoTimeoutMs) {
+                            diagnostics.tcpDroppedDuringStream = true
                             log("Canal TCP cerrado; el vídeo continúa")
-                            return if (monitorWithoutControl()) Outcome.LOST else Outcome.STOPPED
+                            return when (monitorWithoutControl()) {
+                                MonitorExit.VIDEO_LOST -> Outcome.LOST
+                                MonitorExit.UPDATE_REQUESTED -> Outcome.RECONNECT_CONTROL
+                                MonitorExit.STOPPED -> Outcome.STOPPED
+                            }
                         }
                         return if (everStreamed) Outcome.LOST else Outcome.NO_VIDEO
                     }
@@ -491,6 +560,7 @@ class NtrSession(
             }
             return Outcome.STOPPED
         } finally {
+            controlConnected = false
             c.close()
             controlSocket = null
             reader.interrupt()
@@ -510,7 +580,8 @@ class NtrSession(
         /** NTR debug text is small; anything larger is skipped in chunks, never allocated. */
         private const val MAX_TCP_TEXT = 16 * 1024
         private const val MAX_TCP_PAYLOAD = 4L * 1024 * 1024
-        const val UDP_RECEIVE_BUFFER = 384 * 1024
+        /** Bounded kernel queue: 256 KiB holds ~6–10 JPEG frames without letting stale video pile up. */
+        const val UDP_RECEIVE_BUFFER = 256 * 1024
         private const val CANDIDATE_TIMEOUT_NANOS = 2_000_000_000L
     }
 }

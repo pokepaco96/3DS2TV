@@ -50,4 +50,17 @@ object Ipv4 {
         Regex("""\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b""").replace(text) { m ->
             if (parse(m.value) != null) "${m.groupValues[1]}.${m.groupValues[2]}.x.x" else m.value
         }
+
+    const val FALLBACK_PREFIX = "192.168.1."
+
+    /**
+     * Convenience prefix for the TV IP input field: uses the first three octets of [localIp]
+     * when it is a private IPv4 address (e.g. 192.168.1.42 -> "192.168.1."), otherwise "192.168.1.".
+     */
+    fun defaultPrefix(localIp: String? = null): String {
+        val ip = localIp ?: return FALLBACK_PREFIX
+        val o = parse(ip) ?: return FALLBACK_PREFIX
+        if (!isPrivate(ip)) return FALLBACK_PREFIX
+        return "${o[0]}.${o[1]}.${o[2]}."
+    }
 }

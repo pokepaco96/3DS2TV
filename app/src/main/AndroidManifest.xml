@@ -4,6 +4,8 @@
     <!-- Local network only: TCP 8000 / UDP 8001 (NTR-HR) and UDP 4950 (Luma3DS input redirection). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Needed for WifiManager.WifiLock (WIFI_MODE_FULL_LOW_LATENCY) to prevent Wi-Fi sleep jitter. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android TV: no touchscreen, leanback launcher. Not "required" so the APK also installs elsewhere. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />

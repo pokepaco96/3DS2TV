@@ -2,11 +2,13 @@ package com.threedstwo.tv.stream
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Process
 import com.threedstwo.tv.AppLog
 import com.threedstwo.tv.core.ntr.Downsample
 import com.threedstwo.tv.core.ntr.FrameMailbox
 import com.threedstwo.tv.core.ntr.Screen
 import com.threedstwo.tv.core.session.RunningAverage
+import com.threedstwo.tv.core.settings.ColorFormat
 
 /**
  * Decoder thread: takes the newest JPEG per screen from [FrameMailbox], decodes it with
@@ -17,6 +19,7 @@ class FrameDecoder(
     private val mailbox: FrameMailbox,
     private val buffers: ScreenBuffers,
 ) {
+    @Volatile var colorFormat: ColorFormat = ColorFormat.RGB_565
     @Volatile private var running = false
     private var thread: Thread? = null
     val decodeMs = RunningAverage(120)
@@ -46,22 +49,31 @@ class FrameDecoder(
     }
 
     private fun loop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        } catch (_: Throwable) {
+        }
         val opts = BitmapFactory.Options().apply {
             inMutable = true
-            inPreferredConfig = Bitmap.Config.ARGB_8888
             inScaled = false
         }
         while (running) {
             val f = mailbox.take(250) ?: continue
             try {
                 val info = f.info
-                val back = buffers.acquire(info.screen, info.jpegWidth, info.jpegHeight)
+                val cfg = if (colorFormat == ColorFormat.RGB_565 && info.downsample != 2) {
+                    Bitmap.Config.RGB_565
+                } else {
+                    Bitmap.Config.ARGB_8888
+                }
+                opts.inPreferredConfig = cfg
+                val back = buffers.acquire(info.screen, info.jpegWidth, info.jpegHeight, cfg)
                 opts.inBitmap = back
                 val t0 = System.nanoTime()
                 val bmp = try {
                     BitmapFactory.decodeByteArray(f.data, 0, f.length, opts)
                 } catch (e: IllegalArgumentException) {
-                    // inBitmap not reusable (unexpected dimensions): decode into a new bitmap
+                    // inBitmap not reusable (unexpected dimensions/config): decode into a new bitmap
                     opts.inBitmap = null
                     BitmapFactory.decodeByteArray(f.data, 0, f.length, opts)
                 }
@@ -99,7 +111,7 @@ class FrameDecoder(
         val keep = halfPrev[screen.ordinal]?.takeIf { it.size == n } ?: IntArray(n)
         System.arraycopy(curr, 0, keep, 0, n)
         halfPrev[screen.ordinal] = keep
-        val target = buffers.acquire(screen, w, h)
+        val target = buffers.acquire(screen, w, h, Bitmap.Config.ARGB_8888)
         target.setPixels(full, 0, w, 0, 0, w, h)
         return target
     }

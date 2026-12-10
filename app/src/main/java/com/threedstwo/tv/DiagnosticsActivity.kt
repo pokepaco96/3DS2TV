@@ -2,13 +2,18 @@ package com.threedstwo.tv
 
 import android.app.Activity
 import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import com.threedstwo.tv.core.ntr.PacketKind
 import com.threedstwo.tv.core.ntr.VideoFrameInfo
+import com.threedstwo.tv.core.session.ConnectMode
 import com.threedstwo.tv.core.session.ConnectionChecklist
 import com.threedstwo.tv.core.session.ConnectionState
 import com.threedstwo.tv.core.session.NtrSession
@@ -43,26 +48,51 @@ class DiagnosticsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val col = Ui.column(this).apply {
-            val p = Ui.dp(context, 40f)
-            setPadding(p * 2, p, p * 2, p)
+            val ph = Ui.dp(context, 64f)
+            val pv = Ui.dp(context, 34f)
+            setPadding(ph, pv, ph, pv)
         }
-        col.addView(Ui.title(this, "Diagnóstico"))
+        col.addView(
+            Ui.pageHeader(
+                this,
+                "Diagnóstico y red",
+                "Prueba de conexión real con decodificación JPEG, métricas y exportación de informe",
+            ),
+        )
         val m = OptionList(this, col)
-        m.action("▶  Probar conexión con la consola (12 s)") { startTest() }
-        testText = Ui.text(this, "", 18f, R.color.text)
+        val testBtn = m.action("▶  Probar conexión con la consola (12 s)", primary = true) { startTest() }
+        testText = Ui.text(this, "", 16f, R.color.text).apply {
+            typeface = Typeface.MONOSPACE
+            setBackgroundResource(R.drawable.panel_bg)
+            val p = Ui.dp(context, 18f)
+            setPadding(p, p, p, p)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@DiagnosticsActivity, 10f)
+                bottomMargin = Ui.dp(this@DiagnosticsActivity, 4f)
+            }
+        }
         col.addView(testText)
-        m.action("Actualizar informe") { refresh() }
-        m.toggle("Ocultar IPs al exportar", { hideIps }) { hideIps = it }
-        m.action("Exportar informe a archivo") { export() }
-        m.action("Borrar registro del último cierre inesperado") { app.clearLastCrash(); refresh() }
-        result = Ui.text(this, "", 16f, R.color.ok)
+        m.action("↻  Actualizar informe") { refresh() }
+        m.toggle("Ocultar IPs al exportar", { hideIps }, subtitle = "Sustituye los dos últimos octetos (192.168.x.x)") { hideIps = it }
+        m.action("💾  Exportar informe a archivo") { export() }
+        m.action("🗑  Borrar registro del último cierre inesperado") { app.clearLastCrash(); refresh() }
+        result = Ui.text(this, "", 15f, R.color.ok).apply { setPadding(Ui.dp(context, 6f), Ui.dp(context, 8f), 0, Ui.dp(context, 6f)) }
         col.addView(result)
-        m.note("Puertos: TCP 8000 (este dispositivo → 3DS, orden Remote Play) · UDP vídeo (3DS → este dispositivo, 8001 por defecto) · UDP 4950 (este dispositivo → 3DS, Input Redirection). Todo dentro de tu red local.")
-        body = Ui.text(this, "", 15f, R.color.text).apply { typeface = android.graphics.Typeface.MONOSPACE }
-        col.addView(body)
+        m.note("Puertos locales: TCP 8000 (TV → 3DS, orden Remote Play) · UDP vídeo (3DS → TV, 8001 por defecto) · UDP 4950 (TV → 3DS, Input Redirection).")
+
+        val reportCard = Ui.card(this, 18f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@DiagnosticsActivity, 10f)
+            }
+        }
+        body = Ui.text(this, "", 14f, R.color.text).apply { typeface = Typeface.MONOSPACE }
+        reportCard.addView(body)
+        col.addView(reportCard)
+
         setContentView(Ui.scroll(this, col))
         refresh()
-        col.getChildAt(1)?.requestFocus()
+        testBtn.requestFocus()
     }
 
     override fun onStop() {
@@ -76,7 +106,8 @@ class DiagnosticsActivity : Activity() {
         stopTest()
         val s = app.loadSettings()
         val ip = s.consoleIp.takeIf { it.isNotBlank() }
-        if (s.connectMode == com.threedstwo.tv.core.session.ConnectMode.ACTIVE && (ip == null || !Ipv4.isValidHostAddress(ip))) {
+        testText.visibility = View.VISIBLE
+        if (s.connectMode == ConnectMode.ACTIVE && (ip == null || !Ipv4.isValidHostAddress(ip))) {
             testText.text = "Escribe primero una IP válida de la 3DS en la pantalla de inicio."
             return
         }
@@ -139,7 +170,7 @@ class DiagnosticsActivity : Activity() {
                 done -> "RESULTADO: FALLO — " + (s.stateDetail ?: "no llegaron frames completos")
                 else -> "Probando… ${(testEndsAt - System.currentTimeMillis()).coerceAtLeast(0) / 1000} s"
             }
-            testText.text = "$verdict\n" + ConnectionChecklist.format(items).replace("Imagen presentada en pantalla", "JPEG decodificado correctamente") +
+            testText.text = "$verdict\n\n" + ConnectionChecklist.format(items).replace("Imagen presentada en pantalla", "JPEG decodificado correctamente") +
                 if (decodeFailed > 0) "\n✖ $decodeFailed JPEG no decodificables" else ""
             if (done || (decodedOk >= 10 && s.state == ConnectionState.STREAMING)) {
                 AppLog.i(verdict)
@@ -161,7 +192,8 @@ class DiagnosticsActivity : Activity() {
         if (nets.isEmpty()) appendLine("Red: sin red Wi-Fi/Ethernet")
         nets.forEachIndexed { i, n -> appendLine("Red${if (i == 0) " (usada)" else ""}: ${n.ip}/${n.prefixLength} por ${n.transport} (${n.iface ?: "?"})") }
         appendLine("Consola: ${s.consoleIp.ifBlank { "(sin IP)" }} · modo ${s.connectMode} · UDP vídeo ${s.viewerPort}")
-        appendLine("Calidad ${s.jpegQuality} · QoS ${s.qosMbps} Mbps · prioridad ${if (s.topPriority) "superior" else "inferior"} x${s.priorityFactor} · audio ${s.audioEnabled} · input ${s.inputRedirection}")
+        appendLine("Perfil ${s.activePreset()} · calidad ${s.jpegQuality} · QoS ${s.qosMbps} Mbps · prioridad ${if (s.topPriority) "superior" else "inferior"} x${s.priorityFactor} (turbo 1 pant=${s.autoSingleScreenPriority})")
+        appendLine("Decodificador ${s.colorFormat} · sync ${s.syncMode} · audio ${s.audioEnabled} · input ${s.inputRedirection}")
         appendLine("Pantallas ${s.layout.viewMode} ${s.layout.arrangement} inferiorPrimero=${s.layout.bottomFirst} rot=${s.layout.topRotation.degrees}/${s.layout.bottomRotation.degrees} filtro=${s.filter}")
         appendLine()
         val st = app.lastStats

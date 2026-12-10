@@ -40,9 +40,11 @@ class SessionRobustnessTest {
         val states = CopyOnWriteArrayList<ConnectionState>()
         val frames = AtomicInteger()
         val learned = AtomicReference<String>()
+        val controlUpdateFailures = CopyOnWriteArrayList<String>()
         override fun onStateChanged(state: ConnectionState, detail: String?) { states += state }
         override fun onVideoFrame(info: VideoFrameInfo, data: ByteArray, length: Int) { frames.incrementAndGet() }
         override fun onConsoleAddressLearned(ip: String) { learned.set(ip) }
+        override fun onControlUpdateFailed(reason: String) { controlUpdateFailures += reason }
     }
 
     private fun waitFor(ms: Long = 6000, cond: () -> Boolean): Boolean {
@@ -215,5 +217,36 @@ class SessionRobustnessTest {
         val rec = Rec()
         val s = session(rec, "300.1.1.1", freeTcpPort())
         assertEquals(ConnectionState.ERROR, s.state)
+    }
+
+    @Test fun updateRequestReconnectsTcpAfterMidStreamDrop() {
+        val c = console { closeTcpAfterCommand = true }
+        val rec = Rec()
+        val s = session(rec, "127.0.0.1", c.boundControlPort)
+        assertTrue(waitFor { s.state == ConnectionState.STREAMING && s.diagnostics.tcpDroppedDuringStream })
+        assertFalse(s.controlConnected)
+
+        c.closeTcpAfterCommand = false
+        s.updateRequest(RemotePlayRequest(jpegQuality = 65, qosMbps = 10, priorityFactor = 2))
+        assertTrue("reconnected TCP and delivered 901", waitFor { c.commands.any { it.args[1] == 65 } && s.controlConnected })
+        assertFalse(s.diagnostics.tcpDroppedDuringStream)
+        assertEquals(ConnectionState.STREAMING, s.state)
+    }
+
+    @Test fun updateRequestWithoutTcpNotifiesFailureWithoutStoppingVideo() {
+        val port = freeUdpPort()
+        val c = console("127.0.0.1")
+        c.streamTo(InetAddress.getByName("127.0.0.1"), port)
+        val rec = Rec()
+        // Control port has no listener: video streams without TCP.
+        val s = session(rec, "127.0.0.1", freeTcpPort(), port = port)
+        assertTrue(waitFor { s.state == ConnectionState.STREAMING && rec.frames.get() > 10 })
+        assertFalse(s.controlConnected)
+
+        val before = rec.frames.get()
+        s.updateRequest(RemotePlayRequest(jpegQuality = 60, qosMbps = 10))
+        assertTrue("listener notified of TCP failure", waitFor { rec.controlUpdateFailures.isNotEmpty() })
+        assertTrue("video keeps streaming", waitFor { rec.frames.get() > before + 10 })
+        assertEquals(ConnectionState.STREAMING, s.state)
     }
 }

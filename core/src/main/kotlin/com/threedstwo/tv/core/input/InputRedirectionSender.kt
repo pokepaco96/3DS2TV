@@ -19,6 +19,7 @@ class InputRedirectionSender(
     consoleIp: String,
     private val port: Int = InputFrame.PORT,
     private val keepAliveMs: Long = 16,
+    private val onThreadStart: ((String) -> Unit)? = null,
 ) {
     private val address: InetAddress = InetAddress.getByName(
         requireNotNull(consoleIp.takeIf { Ipv4.parse(it) != null }) { "invalid console ip" },
@@ -80,7 +81,9 @@ class InputRedirectionSender(
     }
 
     private fun loop() {
+        onThreadStart?.invoke("input-redirection")
         val buf = ByteArray(InputFrame.PACKET_SIZE)
+        val packet = DatagramPacket(buf, buf.size, address, port)
         try {
             while (true) {
                 val frame: InputFrame
@@ -90,21 +93,22 @@ class InputRedirectionSender(
                     frame = current
                     dirty = false
                 }
-                sendRaw(frame.encode(buf))
+                frame.encode(buf)
+                sendPacket(packet)
             }
         } finally {
             // Make sure the console ends up with every button released.
-            val neutral = InputFrame.NEUTRAL.encode()
-            repeat(3) { sendRaw(neutral) }
+            InputFrame.NEUTRAL.encode(buf)
+            repeat(3) { sendPacket(packet) }
             socket?.close()
             socket = null
         }
     }
 
-    private fun sendRaw(bytes: ByteArray) {
+    private fun sendPacket(packet: DatagramPacket) {
         val s = socket ?: return
         try {
-            s.send(DatagramPacket(bytes, bytes.size, address, port))
+            s.send(packet)
             packetsSent++
             lastError = null
         } catch (e: IOException) {

@@ -1,14 +1,18 @@
 package com.threedstwo.tv
 
 import android.app.Activity
+import android.graphics.Typeface
 import android.hardware.input.InputManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import com.threedstwo.tv.core.input.Action
 import com.threedstwo.tv.core.input.ButtonMapping
@@ -44,25 +48,50 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
         super.onCreate(savedInstanceState)
         s = app.loadSettings()
         val col = Ui.column(this).apply {
-            val p = Ui.dp(context, 48f)
-            setPadding(p * 3, p, p * 3, p)
+            val ph = Ui.dp(context, 72f)
+            val pv = Ui.dp(context, 34f)
+            setPadding(ph, pv, ph, pv)
         }
+        col.addView(
+            Ui.pageHeader(
+                this,
+                "Mandos y pantalla táctil",
+                "Configura botones, sticks, cursor virtual y comprueba tu mando en directo",
+            ),
+        )
         val m = OptionList(this, col)
         options = m
-        col.addView(Ui.title(this, "Mandos y pantalla táctil"))
 
         m.header("Mandos detectados")
-        devicesText = Ui.text(this, "", 16f)
-        col.addView(devicesText)
-        m.choice("Mando principal", listOf("") + gamepads().map { it.descriptor }, { s.preferredController }, { d ->
+        val devCard = Ui.card(this, 16f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@ControllerActivity, 6f)
+                bottomMargin = Ui.dp(this@ControllerActivity, 6f)
+            }
+        }
+        devicesText = Ui.text(this, "", 15f, R.color.text)
+        devCard.addView(devicesText)
+        col.addView(devCard)
+
+        val firstRow = m.choice("Mando principal", listOf("") + gamepads().map { it.descriptor }, { s.preferredController }, { d ->
             if (d.isEmpty()) "El primero que pulse un botón" else gamepads().firstOrNull { it.descriptor == d }?.name ?: "(desconectado)"
         }) { v -> update { it.copy(preferredController = v) } }
-        m.action("🎮  Probar mando (salir: BACK del mando de TV o Select+Start 1 s)") { setTesting(true) }
-        testText = Ui.text(this, "", 20f, R.color.text).apply {
+
+        m.action(
+            "🎮  Probar mando en vivo",
+            subtitle = "Salir con BACK del mando de TV o manteniendo Select + Start 1 s",
+            primary = true,
+        ) { setTesting(true) }
+
+        testText = Ui.text(this, "", 16f, R.color.text).apply {
+            typeface = Typeface.MONOSPACE
             setBackgroundResource(R.drawable.panel_bg)
             val p = Ui.dp(context, 20f)
             setPadding(p, p, p, p)
             visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@ControllerActivity, 10f)
+            }
         }
         col.addView(testText)
 
@@ -71,11 +100,11 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
             update { it.copy(mappingPreset = v, mapping = ButtonMapping.preset(v)) }
             m.refreshAll()
         }
-        m.action("Intercambiar A/B y X/Y") {
+        m.action("Intercambiar A/B y X/Y", subtitle = "Alterna distribución Nintendo ↔ Xbox rápidamente") {
             update { it.copy(mapping = it.mapping.swapFaceButtons()) }
             m.refreshAll()
         }
-        m.note("Pulsa ◀ ▶ (o OK) sobre cada control para cambiar su función.")
+        m.note("Pulsa ◀ ▶ (o OK) sobre cada control para cambiar su función en la 3DS.")
         for (c in PadControl.entries) {
             m.choice(c.label, Action.entries, { s.mapping.actionFor(c) }, { it.label }) { v -> update { it.copy(mapping = it.mapping.with(c, v)) } }
         }
@@ -92,19 +121,28 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
         m.choice("Mover cursor con", CursorStick.entries, { s.cursorStick }, { it.label }) { v -> update { it.copy(cursorStick = v) } }
         m.choice("Botón para tocar", PadControl.entries, { s.touchButton }, { it.label }) { v -> update { it.copy(touchButton = v) } }
         m.intRange("Velocidad del cursor", 100..800 step 50, { s.cursorSpeed.roundTo50() }, " px/s") { v -> update { it.copy(cursorSpeed = v) } }
-        m.note("Activa/desactiva el cursor con el control asignado a \"Activar/desactivar cursor táctil\" (por defecto R3) o desde el menú. Con el cursor activo, el stick elegido mueve el cursor y el botón elegido toca la pantalla inferior.")
+        m.note("Activa/desactiva el cursor con el control asignado (por defecto R3) o desde el menú en juego.")
 
         m.header("Seguridad y mando de TV")
-        m.toggle("Permitir HOME de la 3DS", { s.allowHome }) { v -> update { it.copy(allowHome = v) } }
-        m.note("Desactivado por defecto para evitar salir del juego por accidente. Si lo activas, asigna HOME a un control.")
-        m.toggle("Usar mando de TV como control básico", { s.tvRemoteAsPad }) { v -> update { it.copy(tvRemoteAsPad = v) } }
-        m.note("Cruceta = cruceta 3DS, OK = A. BACK sigue abriendo el menú. No sustituye a un mando completo.")
-        m.toggle("Input Redirection activado", { s.inputRedirection }) { v -> update { it.copy(inputRedirection = v) } }
-        m.note("Requiere activarlo en la consola: Rosalina (L+↓+Select) → Miscellaneous options → Start InputRedirection.")
+        m.toggle(
+            "Permitir botón HOME de la 3DS",
+            { s.allowHome },
+            subtitle = "Desactivado por defecto para evitar salir del juego por accidente",
+        ) { v -> update { it.copy(allowHome = v) } }
+        m.toggle(
+            "Usar mando de TV como control básico",
+            { s.tvRemoteAsPad },
+            subtitle = "Cruceta = cruceta 3DS, OK = A (BACK sigue abriendo el menú)",
+        ) { v -> update { it.copy(tvRemoteAsPad = v) } }
+        m.toggle(
+            "Input Redirection activado",
+            { s.inputRedirection },
+            subtitle = "Actívalo también en la 3DS: Rosalina (L+↓+Select) → Start InputRedirection",
+        ) { v -> update { it.copy(inputRedirection = v) } }
 
         setContentView(Ui.scroll(this, col))
         refreshDevices()
-        col.getChildAt(3)?.requestFocus()
+        firstRow.requestFocus()
     }
 
     private fun Int.roundTo5() = (this + 2) / 5 * 5
@@ -120,24 +158,48 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
         val others = all.filter { !GamepadTracker.isGameController(it) }
         devicesText.text = buildString {
             if (pads.isEmpty()) {
-                append("Ningún mando reconocido. Empareja uno en Ajustes de Google TV → Mandos remotos y accesorios.\n")
+                append("Ningún mando reconocido. Empareja uno en Ajustes de Google TV → Mandos remotos y accesorios.")
             } else {
                 pads.forEach { append("✔ ").append(GamepadTracker.describe(it)).append('\n') }
             }
             if (others.isNotEmpty()) {
+                if (isNotEmpty() && !endsWith('\n')) append('\n')
                 append("Otros dispositivos de entrada (no usables como mando):\n")
                 others.forEach { append("· ").append(GamepadTracker.describe(it)).append('\n') }
             }
+        }.trimEnd()
+    }
+
+    private val testerTicker = object : Runnable {
+        override fun run() {
+            if (!testing) return
+            val held = tracker.snapshot().effectiveHeld()
+            if (PadControl.SELECT in held && PadControl.START in held) {
+                if (comboStart == 0L) comboStart = SystemClock.uptimeMillis()
+                else if (SystemClock.uptimeMillis() - comboStart >= 1000L) {
+                    comboStart = 0L
+                    setTesting(false)
+                    return
+                }
+            } else {
+                comboStart = 0L
+            }
+            main.postDelayed(this, 50)
         }
     }
 
     private fun setTesting(on: Boolean) {
         testing = on
+        comboStart = 0L
+        main.removeCallbacks(testerTicker)
         tracker.reset()
         tracker.preferredDescriptor = s.preferredController
         testText.visibility = if (on) View.VISIBLE else View.GONE
         testText.text = if (on) "Pulsa botones y mueve los sticks del mando…" else ""
-        if (on) testText.requestFocus()
+        if (on) {
+            testText.requestFocus()
+            main.post(testerTicker)
+        }
     }
 
     private fun renderTest() {
@@ -159,11 +221,6 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
             if (r.app.openMenu) append("\n→ (abrir menú 3DS2TV)")
             if (r.app.toggleTouchCursor) append("\n→ (cursor táctil)")
         }
-        val held = pad.effectiveHeld()
-        if (PadControl.SELECT in held && PadControl.START in held) {
-            if (comboStart == 0L) comboStart = System.currentTimeMillis()
-            else if (System.currentTimeMillis() - comboStart > 1000) { comboStart = 0; setTesting(false) }
-        } else comboStart = 0
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -193,6 +250,7 @@ class ControllerActivity : Activity(), InputManager.InputDeviceListener {
     }
 
     override fun onPause() {
+        main.removeCallbacks(testerTicker)
         getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(this)
         super.onPause()
     }

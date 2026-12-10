@@ -36,7 +36,16 @@ data class StreamStats(
     val audio: String,
     val input: String,
     val controller: String,
-)
+    val framesCompleted: Long = 0L,
+    val controlConnected: Boolean = false,
+) {
+    /** Fraction of frames abandoned incomplete out of total attempted (0..100). */
+    val incompletePercent: Double
+        get() {
+            val total = framesCompleted + framesIncomplete
+            return if (total <= 0L) 0.0 else (framesIncomplete * 100.0) / total
+        }
+}
 
 /** Fixed-size running average without allocation. */
 class RunningAverage(private val size: Int = 60) {
@@ -50,7 +59,12 @@ class RunningAverage(private val size: Int = 60) {
         if (count < size) count++
     }
 
-    @Synchronized fun average(): Double? = if (count == 0) null else values.take(count).average()
+    @Synchronized fun average(): Double? {
+        if (count == 0) return null
+        var sum = 0.0
+        for (i in 0 until count) sum += values[i]
+        return sum / count
+    }
 
     @Synchronized fun clear() {
         count = 0
