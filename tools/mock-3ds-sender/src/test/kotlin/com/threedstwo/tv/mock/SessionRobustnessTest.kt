@@ -192,7 +192,7 @@ class SessionRobustnessTest {
         cleanups += { busy.close() }
         val rec = Rec()
         val s = session(rec, "127.0.0.1", freeTcpPort(), port = port)
-        assertEquals(ConnectionState.ERROR, s.state)
+        assertTrue(waitFor { s.state == ConnectionState.ERROR })
         assertTrue(s.stateDetail!!.contains("puerto UDP $port"))
     }
 
@@ -263,6 +263,21 @@ class SessionRobustnessTest {
         val rec2 = Rec()
         val s2 = session(rec2, "127.0.0.1", c.boundControlPort, port = port)
         assertTrue(waitFor { s2.state == ConnectionState.STREAMING && rec2.frames.get() > 5 })
+    }
+
+    @Test fun restartSurvivesThePortBeingReleasedLate() {
+        // Android 12: closing the old socket frees the port only when its receive thread has left the
+        // kernel, so stop() + start() ("Reconectar ahora") could hit EADDRINUSE and stay in ERROR.
+        val c = console()
+        val port = freeUdpPort()
+        val old = DatagramSocket(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+        cleanups += { old.close() }
+        val rec = Rec()
+        val s = session(rec, "127.0.0.1", c.boundControlPort, port = port)
+        Thread.sleep(200)
+        old.close()
+        assertTrue("got ${s.state} ${s.stateDetail}", waitFor { s.state == ConnectionState.STREAMING && rec.frames.get() > 5 })
+        assertFalse(rec.states.contains(ConnectionState.ERROR))
     }
 
     @Test fun concurrentSettingsUpdatesAreNeverLost() {

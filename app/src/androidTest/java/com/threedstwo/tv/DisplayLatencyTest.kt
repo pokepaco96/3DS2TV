@@ -109,7 +109,11 @@ class DisplayLatencyTest {
             val toSurface = placement.nativeToSurface()
             val xs = IntArray(8) { toSurface.mapX(it * 50f + 25f, 120f).toInt() }
             val ys = IntArray(8) { toSurface.mapY(it * 50f + 25f, 120f).toInt() }
+            // Written by the shell: app files are deleted when Gradle uninstalls the app after the tests.
+            shell("mkdir -p $SHOTS")
+            shell("screencap -p $SHOTS/$mode-$view.png")
             val latencies = mutableListOf<Double>()
+            val codes = mutableSetOf<Int>()
             val framesBefore = SessionProbe.presentedFrames
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
@@ -119,13 +123,14 @@ class DisplayLatencyTest {
                 val bmp = if (hw.config == Bitmap.Config.HARDWARE) hw.copy(Bitmap.Config.ARGB_8888, false) else hw
                 var code = 0
                 for (i in 0 until 8) if (Color.green(bmp.getPixel(xs[i], ys[i])) > 127) code = code or (1 shl i)
+                codes += code
                 val sent = sentAt.get(code)
                 val age = ((t0 + t1) / 2 - sent) / 1e6
                 if (sent != 0L && age in 0.0..1000.0) latencies += age
                 Thread.sleep(23)
             }
             val fps = (SessionProbe.presentedFrames - framesBefore) / ((System.nanoTime() - start) / 1e9)
-            assertTrue("screenshots matched: ${latencies.size}", latencies.size >= 20)
+            assertTrue("frame numbers not readable on a ${shot.width}x${shot.height} screenshot: $codes", codes.size >= 20)
             latencies.sort()
             fun q(p: Double) = latencies[((latencies.size - 1) * p).toInt()]
             return Result(q(0.5), q(0.95), latencies.size, fps)
@@ -139,6 +144,8 @@ class DisplayLatencyTest {
     }
 
     @Test fun reportSentToVisibleLatency() {
+        // The system hint "Viewing full screen" would cover the stream.
+        shell("settings put secure immersive_mode_confirmations confirmed")
         for ((view, fps) in listOf(ViewMode.TOP_ONLY to 50, ViewMode.BOTH to 90)) {
             for (mode in RenderSyncMode.entries) {
                 val r = measure(mode, view, fps)
@@ -148,7 +155,12 @@ class DisplayLatencyTest {
         }
     }
 
+    private fun shell(cmd: String) {
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(cmd)).use { it.readBytes() }
+    }
+
     private companion object {
         const val TAG = "3DS2TV-LAT"
+        const val SHOTS = "/sdcard/Pictures/3ds2tv"
     }
 }
