@@ -44,7 +44,7 @@ reales; "Emulador" = test instrumentado en Android TV API 31 x86; "Hardware" = N
 | Audio CSND, juegos DS/DSiWare/GBA, Old 3DS | ❌ no soportado por NTR-HR | | | | |
 
 Tests automáticos: `:core` 108 (+6 benchmarks con `-Pbench`) · `:tools:mock-3ds-sender` 32 (red real por loopback) ·
-`:app` 2 JVM + 3 instrumentados (emulador Android 12 y 14). Ninguno sustituye a la prueba física.
+`:app` 2 JVM + 4 instrumentados (emulador Android 12 y 14). Ninguno sustituye a la prueba física.
 
 **Primeras pruebas reales (9-nov-2026):** imagen, audio DSP e Input Redirection configurado funcionan en Chromecast
 con Google TV 4K (Android 14) + New 3DS XL; decodificación 4,4–6,7 ms y recepción→publicación 5,9–7,5 ms en el
