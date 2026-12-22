@@ -7,6 +7,7 @@ object SessionProbe {
     @Volatile var state: ConnectionState = ConnectionState.DISCONNECTED
     @Volatile var presentedFrames = 0L
     @Volatile var decodedFrames = 0L
+    @Volatile var lostLatchReports = 0L
     @Volatile var decodeErrors = 0L
     @Volatile var surfaceWidth = 0
 }

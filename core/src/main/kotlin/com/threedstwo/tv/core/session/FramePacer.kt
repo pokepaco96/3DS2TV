@@ -19,6 +19,9 @@ class FramePacer(
     /** False once [maxTimeouts] callbacks in a row were lost: the caller must pace some other way. */
     @get:Synchronized var feedbackAlive = true
         private set
+    /** Reports that never came (each one costs a wait of [timeoutNanos]). */
+    @get:Synchronized var lostReports = 0L
+        private set
     private var lastToken = 0L
     private var queuedAt = 0L
     private var waiting = false
@@ -28,6 +31,7 @@ class FramePacer(
         if (!waiting) return true
         if (nowNanos - queuedAt < timeoutNanos) return false
         waiting = false
+        lostReports++
         if (++timeouts >= maxTimeouts) feedbackAlive = false
         return true
     }

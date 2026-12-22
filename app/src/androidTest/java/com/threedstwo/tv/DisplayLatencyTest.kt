@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.threedstwo.tv.core.layout.ScreenLayout
@@ -61,7 +63,7 @@ class DisplayLatencyTest {
     private val top = Array(256) { jpeg(Screen.TOP, it) }
     private val bottom = Array(4) { jpeg(Screen.BOTTOM, it * 37) }
 
-    private class Result(val shots: List<Double>, val queue: List<Double>, val hud: String, val fps: Double)
+    private class Result(val shots: List<Double>, val queue: List<Double>, val hud: String, val fps: Double, val health: String)
 
     private fun List<Double>.show(): String {
         if (isEmpty()) return "      n/a"
@@ -130,6 +132,10 @@ class DisplayLatencyTest {
             val deadline = System.currentTimeMillis() + 30_000
             while ((SessionProbe.state != ConnectionState.STREAMING || SessionProbe.surfaceWidth == 0) && System.currentTimeMillis() < deadline) Thread.sleep(50)
             assertTrue("streaming, got ${SessionProbe.state}", SessionProbe.state == ConnectionState.STREAMING)
+            // A mark outside the video: a screenshot without it is a failed capture, not a black frame.
+            inst.runOnMainSync {
+                activity.addContentView(View(activity).apply { setBackgroundColor(Color.MAGENTA) }, ViewGroup.LayoutParams(MARK, MARK))
+            }
             Thread.sleep(3500) // "console found" toast gone, compositor queue in steady state
 
             val shot = checkNotNull(capture(activity))
@@ -144,7 +150,10 @@ class DisplayLatencyTest {
             val codes = mutableSetOf<Int>()
             val outliers = mutableListOf<String>()
             var lastCode = -1
+            var failedCaptures = 0
             val framesBefore = SessionProbe.presentedFrames
+            val decodedBefore = SessionProbe.decodedFrames
+            val lostBefore = SessionProbe.lostLatchReports
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
                 val t0 = System.nanoTime()
@@ -152,6 +161,12 @@ class DisplayLatencyTest {
                 val t1 = System.nanoTime()
                 val bmp = if (hw.config == Bitmap.Config.HARDWARE) hw.copy(Bitmap.Config.ARGB_8888, false) else hw
                 var code = 0
+                val mark = bmp.getPixel(MARK / 2, MARK / 2)
+                if (Color.red(mark) < 128 || Color.green(mark) > 127) {
+                    failedCaptures++
+                    Thread.sleep(23)
+                    continue
+                }
                 val levels = IntArray(8) { Color.green(bmp.getPixel(xs[it], ys[it])) }
                 for (i in 0 until 8) if (levels[i] > 127) code = code or (1 shl i)
                 codes += code
@@ -165,7 +180,10 @@ class DisplayLatencyTest {
                 lastCode = code
                 Thread.sleep(23)
             }
-            val fps = (SessionProbe.presentedFrames - framesBefore) / ((System.nanoTime() - start) / 1e9)
+            val seconds = (System.nanoTime() - start) / 1e9
+            val fps = (SessionProbe.presentedFrames - framesBefore) / seconds
+            val health = String.format(Locale.US, "%.0f fps decoded, %d lost reports, %d failed captures",
+                (SessionProbe.decodedFrames - decodedBefore) / seconds, SessionProbe.lostLatchReports - lostBefore, failedCaptures)
             val readable = codes.size >= 20
             // A frozen image shows the same frame with growing age; a misread one jumps back and forth.
             if (readable) outliers.take(25).forEach { Log.i(TAG, "slow sample $mode $view $it") }
@@ -176,7 +194,7 @@ class DisplayLatencyTest {
                 String.format(Locale.US, "p50 %.1f p95 %.1f ms (%s)", it.receiveToDisplayMsAvg, it.receiveToDisplayP95Ms,
                     if (it.displayLatencyMeasured) "measured" else "until posted")
             }
-            return Result(if (readable) latencies else emptyList(), queue, hud ?: "n/a", fps)
+            return Result(if (readable) latencies else emptyList(), queue, hud ?: "n/a", fps, health)
         } finally {
             running.set(false)
             sender.join(2000)
@@ -192,8 +210,8 @@ class DisplayLatencyTest {
         for ((view, fps) in listOf(ViewMode.TOP_ONLY to 50, ViewMode.BOTH to 90)) {
             for (mode in RenderSyncMode.entries) {
                 val r = measure(mode, view, fps)
-                Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | HUD %s | %.0f fps drawn | %s",
-                    Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.hud, r.fps, BuildConfig.GIT_COMMIT.take(7)))
+                Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | HUD %s | %.0f fps drawn, %s | %s",
+                    Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.hud, r.fps, r.health, BuildConfig.GIT_COMMIT.take(7)))
                 // v0.1.0 kept the queue full with both screens on: 31 ms here, at every moment.
                 // Before Android 14 nothing reports when a frame is taken, so one late refresh can still
                 // leave a frame queued: there the numbers are only logged.
@@ -211,6 +229,7 @@ class DisplayLatencyTest {
 
     private companion object {
         const val TAG = "3DS2TV-LAT"
+        const val MARK = 16
         const val SHOTS = "/sdcard/Pictures/3ds2tv"
     }
 }
