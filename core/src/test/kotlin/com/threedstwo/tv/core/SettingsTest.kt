@@ -25,7 +25,7 @@ class SettingsTest {
         assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings()), fresh)
         assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY, fresh.profile)
         assertEquals(70, fresh.jpegQuality)
-        assertEquals(10, fresh.qosMbps)
+        assertEquals(16, fresh.qosMbps)
         assertEquals(60, fresh.audioMaxLatencyMs)
         assertEquals(RenderSyncMode.IMMEDIATE, fresh.syncMode)
         assertEquals(ColorFormat.RGB_565, fresh.colorFormat)
@@ -34,7 +34,7 @@ class SettingsTest {
     @Test fun roundTrip() {
         val s = AppSettings(
             consoleIp = "192.168.1.50", recentIps = "192.168.1.50,192.168.1.40",
-            connectMode = ConnectMode.PASSIVE, jpegQuality = 70, qosMbps = 12,
+            connectMode = ConnectMode.PASSIVE, jpegQuality = 72, qosMbps = 12,
             topPriority = false, priorityFactor = 3, autoSingleScreenPriority = false,
             filter = ScalingFilter.BILINEAR, colorFormat = ColorFormat.ARGB_8888,
             syncMode = RenderSyncMode.VSYNC_LOW_LATENCY, showHud = true, hudCompact = false,
@@ -43,11 +43,28 @@ class SettingsTest {
             mapping = com.threedstwo.tv.core.input.ButtonMapping.preset(MappingPreset.XBOX_LABELS).with(PadControl.R3, Action.TOUCH),
             layout = AppSettings().layout.copy(viewMode = ViewMode.BOTTOM_ONLY, arrangement = Arrangement.HORIZONTAL,
                 bottomFirst = true, topRotation = Rotation.R270, bottomRotation = Rotation.R90, gap = 20, integerScale = true),
-            circleDeadzone = 0.3f, cursorSpeed = 500, profile = PerformanceProfile.QUALITY, adaptiveQuality = false, touchButton = PadControl.L1, tvRemoteAsPad = true, preferredController = "abc",
+            circleDeadzone = 0.3f, cursorSpeed = 500, profile = PerformanceProfile.CUSTOM, adaptiveQuality = false, touchButton = PadControl.L1, tvRemoteAsPad = true, preferredController = "abc",
         )
         val store = MemoryStore()
         s.save(store)
         assertEquals(s, AppSettings.load(store))
+    }
+
+    @Test fun updatedProfileReachesInstallationsThatSavedTheOldValues() {
+        // What v0.1.0 leaves in SharedPreferences: the profile name AND its values of that version.
+        val store = MemoryStore()
+        AppSettings(profile = PerformanceProfile.ULTRA_LOW_LATENCY, jpegQuality = 70, qosMbps = 10).save(store)
+        assertEquals(16, AppSettings.load(store).qosMbps)
+        // Manual values are the user's own: never touched.
+        AppSettings(profile = PerformanceProfile.CUSTOM, jpegQuality = 55, qosMbps = 10).save(store)
+        val custom = AppSettings.load(store)
+        assertEquals(55, custom.jpegQuality)
+        assertEquals(10, custom.qosMbps)
+    }
+
+    @Test fun noProfilePacesPacketsSlowerThanNtrHrDoesByDefault() {
+        // NTR-HR waits 1448 B / QoS between packets, so a lower QoS only stretches every frame.
+        for (p in PerformanceProfile.SELECTABLE) assertTrue("$p", p.qosMbps in 16..18)
     }
 
     @Test fun corruptValuesFallBackOrClamp() {
@@ -79,17 +96,17 @@ class SettingsTest {
         val low = PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(AppSettings())
         assertEquals(PerformanceProfile.ULTRA_LOW_LATENCY, low.profile)
         assertEquals(70, low.jpegQuality)
-        assertEquals(10, low.qosMbps)
+        assertEquals(16, low.qosMbps)
         assertEquals(60, low.audioMaxLatencyMs)
 
         val bal = PerformanceProfile.BALANCED.applyTo(low)
         assertEquals(80, bal.jpegQuality)
-        assertEquals(12, bal.qosMbps)
+        assertEquals(16, bal.qosMbps)
         assertEquals(100, bal.audioMaxLatencyMs)
 
         val qual = PerformanceProfile.QUALITY.applyTo(bal)
         assertEquals(90, qual.jpegQuality)
-        assertEquals(16, qual.qosMbps)
+        assertEquals(18, qual.qosMbps)
         assertEquals(150, qual.audioMaxLatencyMs)
 
         val custom = qual.copy(jpegQuality = 77, profile = PerformanceProfile.CUSTOM)

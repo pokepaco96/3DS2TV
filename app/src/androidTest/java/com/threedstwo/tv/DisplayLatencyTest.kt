@@ -61,7 +61,7 @@ class DisplayLatencyTest {
     private val top = Array(256) { jpeg(Screen.TOP, it) }
     private val bottom = Array(4) { jpeg(Screen.BOTTOM, it * 37) }
 
-    private class Result(val shots: List<Double>, val queue: List<Double>, val fps: Double)
+    private class Result(val shots: List<Double>, val queue: List<Double>, val hud: String, val fps: Double)
 
     private fun List<Double>.show(): String {
         if (isEmpty()) return "      n/a"
@@ -162,7 +162,11 @@ class DisplayLatencyTest {
             if (!readable) Log.w(TAG, "frame numbers not readable on a ${shot.width}x${shot.height} screenshot: $codes")
             val queue = compositorQueueMs()
             assertTrue("no latency source worked", readable || queue.size >= 20)
-            return Result(if (readable) latencies else emptyList(), queue, fps)
+            val hud = ThreeDsTvApp.of(ctx).lastStats?.let {
+                String.format(Locale.US, "p50 %.1f p95 %.1f ms (%s)", it.receiveToDisplayMsAvg, it.receiveToDisplayP95Ms,
+                    if (it.displayLatencyMeasured) "measured" else "until posted")
+            }
+            return Result(if (readable) latencies else emptyList(), queue, hud ?: "n/a", fps)
         } finally {
             running.set(false)
             sender.join(2000)
@@ -178,8 +182,13 @@ class DisplayLatencyTest {
         for ((view, fps) in listOf(ViewMode.TOP_ONLY to 50, ViewMode.BOTH to 90)) {
             for (mode in RenderSyncMode.entries) {
                 val r = measure(mode, view, fps)
-                Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | %.0f fps drawn | %s",
-                    Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.fps, BuildConfig.GIT_COMMIT.take(7)))
+                Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | HUD %s | %.0f fps drawn | %s",
+                    Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.hud, r.fps, BuildConfig.GIT_COMMIT.take(7)))
+                // v0.1.0 kept the queue full with both screens on: 31 ms here, at every moment.
+                if (r.queue.size >= 60) {
+                    val median = r.queue.sorted()[r.queue.size / 2]
+                    assertTrue("$mode $view: frames wait $median ms in the compositor", median < 25)
+                }
             }
         }
     }

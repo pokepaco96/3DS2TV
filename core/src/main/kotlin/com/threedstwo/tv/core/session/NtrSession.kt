@@ -169,8 +169,8 @@ class NtrSession(
     }
 
     /**
-     * Stops the session. Sockets are closed immediately (the UDP port is free for a new session at
-     * once). With [join] = false (Android main thread) the threads are NOT waited for: they exit by
+     * Stops the session. Sockets are closed immediately (the UDP port may take a few ms more to be
+     * free, see [openUdp]). With [join] = false (Android main thread) the threads are NOT waited for: they exit by
      * themselves within one socket timeout, and callers must ignore late callbacks (generation id).
      */
     fun stop(join: Boolean = true) {

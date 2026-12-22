@@ -130,6 +130,8 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         app = ThreeDsTvApp.of(this)
         settings = app.loadSettings()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // HDMI game mode (ALLM): asks the TV to skip its own image processing, which adds lag we cannot see.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.setPreferMinimalPostProcessing(true)
         buildViews()
         applyVisualSettings()
         tracker.preferredDescriptor = settings.preferredController
@@ -153,7 +155,7 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
                 requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK)
             }
         }
-        surface.holder.addCallback(renderer)
+        renderer.attach(surface)
         root.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         hud = TextView(this).apply {
@@ -283,7 +285,7 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
             RenderSyncMode.entries,
             { settings.syncMode },
             { it.label },
-            subtitle = "Inmediato da la menor latencia; VSync combina sup.+inf. en un dibujado",
+            subtitle = "Inmediato: menor latencia, sin acumular frames. VSync: un dibujado por refresco",
         ) { v -> update { it.copy(syncMode = v) } }
         m.choice(
             "Modo de color",
@@ -390,6 +392,7 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         applyVisualSettings()
         menu.refreshAll()
         acquireWifiLock()
+        logTvGameMode()
         decoder = FrameDecoder(mailbox, buffers).also {
             it.colorFormat = settings.colorFormat
             it.start()
@@ -425,6 +428,12 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
         comboStart = 0L
         sender?.neutralize()
         super.onPause()
+    }
+
+    private fun logTvGameMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val auto = display?.isMinimalPostProcessingSupported == true
+        AppLog.i("TV: modo juego automático por HDMI " + if (auto) "disponible (solicitado)" else "no disponible; actívalo con el mando de la TV")
     }
 
     @Suppress("DEPRECATION")
@@ -972,6 +981,7 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
             inputSendP95Ms = inpP?.p95,
             requestState = requestState(s),
             stalePackets = st?.stalePackets ?: 0,
+            displayLatencyMeasured = renderer.latencyIsMeasured,
         )
     }
 
@@ -1053,7 +1063,7 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
                     "descartados ${st.framesDroppedBeforeDecode}  errores ${st.framesDecodeErrors}",
             )
             appendLine("Decodificación p50 ${f(st.decodeMsAvg)} / p95 ${f(st.decodeP95Ms)} ms  ·  dibujo p95 ${f(st.drawP95Ms)} ms")
-            appendLine("Recepción→pantalla p50 ${f(st.receiveToDisplayMsAvg)} / p95 ${f(st.receiveToDisplayP95Ms)} ms  ·  frames viejos descartados ${st.stalePackets}")
+            appendLine("Recepción→${if (st.displayLatencyMeasured) "pantalla" else "publicado"} p50 ${f(st.receiveToDisplayMsAvg)} / p95 ${f(st.receiveToDisplayP95Ms)} ms  ·  frames viejos descartados ${st.stalePackets}")
             appendLine("Mando→envío p50 ${f(st.inputSendP50Ms)} / p95 ${f(st.inputSendP95Ms)} ms (solo este dispositivo)")
             appendLine("NTR-HR: ${st.requestState}")
             appendLine("Audio: ${st.audio}")

@@ -10,23 +10,29 @@ import android.os.HandlerThread
 import android.os.Process
 import android.view.Choreographer
 import android.view.Surface
+import android.view.SurfaceControl
 import android.view.SurfaceHolder
+import android.view.SurfaceView
 import com.threedstwo.tv.AppLog
 import com.threedstwo.tv.core.layout.LayoutSettings
 import com.threedstwo.tv.core.layout.Placement
 import com.threedstwo.tv.core.layout.ScreenLayout
 import com.threedstwo.tv.core.ntr.Screen
-import com.threedstwo.tv.core.settings.RenderSyncMode
+import com.threedstwo.tv.core.session.FramePacer
 import com.threedstwo.tv.core.session.WindowStats
+import com.threedstwo.tv.core.settings.RenderSyncMode
 
 /**
  * Render thread drawing the latest decoded screens on a SurfaceView with the GPU
  * (lockHardwareCanvas on API 26+, software canvas before).
  *
- * In [RenderSyncMode.VSYNC_LOW_LATENCY], presentation is aligned to Choreographer on a dedicated
- * high-priority HandlerThread: TOP and BOTTOM screens arriving within the same 16.6 ms refresh
- * window are composited together in a single draw call, keeping SurfaceFlinger's BufferQueue at
- * depth 1 (avoiding 16-33 ms of hidden triple-buffer lag) and delivering smooth pacing.
+ * The compositor shows EVERY buffer posted to a SurfaceView, in order, one per refresh. Posting each
+ * screen as soon as it is decoded exceeds 60 buffers/s with both screens on, fills that queue and adds
+ * 2-3 refreshes of lag that no in-app timer sees. Hence:
+ *  - [RenderSyncMode.IMMEDIATE]: draw at once, but never with another frame still waiting to be shown
+ *    ([FramePacer]). The compositor reports each frame it takes on Android 14+ (Chromecast con Google TV);
+ *    older versions have no such report, so two screens are paced by vsync there.
+ *  - [RenderSyncMode.VSYNC_LOW_LATENCY]: one draw per Choreographer tick, both screens together.
  */
 class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callback {
     @Volatile private var holder: SurfaceHolder? = null
@@ -63,11 +69,17 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     private var handlerThread: HandlerThread? = null
     @Volatile private var renderHandler: Handler? = null
     private var choreographer: Choreographer? = null
+    @Volatile private var surfaceView: SurfaceView? = null
+    private val pacer = FramePacer()
 
     @Volatile var presentedFrames = 0L
         private set
+    /** Last packet of a frame -> taken by the compositor ([latencyIsMeasured]) or just posted to it. */
     val receiveToDisplayMs = WindowStats(240)
-    /** Time the render thread spends from dequeuing the surface buffer to posting it (includes vsync wait). */
+    /** True if [receiveToDisplayMs] includes the time queued in the system compositor (Android 14+). */
+    @Volatile var latencyIsMeasured = false
+        private set
+    /** Time the render thread spends recording and handing over one frame. */
     val drawMs = WindowStats(240)
 
     private var softwareFallbackLogged = false
@@ -93,15 +105,34 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
             return@Runnable
         }
         val ch = choreographer
-        if (syncMode == RenderSyncMode.VSYNC_LOW_LATENCY && ch != null) {
+        if (ch != null && alignToVsync()) {
             ch.postFrameCallback(vsyncCallback)
         } else {
             performRender()
         }
     }
 
+    private val retryRunnable = Runnable { scheduleIfDirty() }
+
     init {
         buffers.listener = { requestRender() }
+    }
+
+    fun attach(view: SurfaceView) {
+        surfaceView = view
+        view.holder.addCallback(this)
+    }
+
+    private fun canTrackLatch() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && surfaceView != null
+
+    /** Whether draws are paced by the compositor's own reports instead of by vsync. */
+    private fun closedLoop() = syncMode == RenderSyncMode.IMMEDIATE && canTrackLatch() && pacer.feedbackAlive
+
+    private fun alignToVsync() = when {
+        syncMode == RenderSyncMode.VSYNC_LOW_LATENCY -> true
+        closedLoop() -> false
+        // Blind: one 3DS screen (59.8 fps) cannot outrun a 60 Hz TV, two together do.
+        else -> placements.size > 1
     }
 
     fun start() {
@@ -161,13 +192,27 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     }
 
     private fun performRender() {
+        var waitNanos = -1L
         synchronized(signal) {
             frameScheduled = false
             if (!running || !dirty) return
-            dirty = false
+            val now = System.nanoTime()
+            if (closedLoop() && !pacer.canDraw(now)) waitNanos = pacer.remainingNanos(now) else dirty = false
+        }
+        if (waitNanos >= 0) {
+            // Still dirty: onFrameLatched() draws the newest content. The timer only covers a lost report.
+            renderHandler?.let {
+                it.removeCallbacks(retryRunnable)
+                it.postDelayed(retryRunnable, waitNanos / 1_000_000 + 1)
+            }
+            return
         }
         drawOnce()
-        // If another frame arrived while drawOnce() was running, schedule the next refresh immediately.
+        scheduleIfDirty()
+    }
+
+    /** Schedules a draw if content arrived that is not on its way to the screen yet. */
+    private fun scheduleIfDirty() {
         val h: Handler?
         synchronized(signal) {
             if (running && dirty && !frameScheduled) {
@@ -188,6 +233,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     fun placementFor(screen: Screen) = placements.firstOrNull { it.screen == screen }
 
     override fun surfaceCreated(h: SurfaceHolder) {
+        pacer.reset()
         holder = h
         hintRefreshRate(h)
         requestRender()
@@ -220,8 +266,8 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
         val drawStart = System.nanoTime()
         synchronized(surfaceLock) {
             val h = holder ?: return
-            // Dequeue the surface buffer first WITHOUT buffers.lock, so the decoder keeps publishing
-            // meanwhile and we then draw the newest frame for both screens together.
+            // This only starts recording: HWUI dequeues the buffer after unlockCanvasAndPost(), so a full
+            // queue would block there, with the content already chosen. The pacer keeps it from filling.
             val canvas: Canvas = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) h.lockHardwareCanvas() else h.lockCanvas()
             } catch (e: Exception) {
@@ -232,7 +278,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
                 try { h.lockCanvas() } catch (_: Exception) { null }
             } ?: return
             var hadNew = false
-            val now = System.nanoTime()
+            val receivedAt = LongArray(buffers.slots.size) // 0 = nothing new for that screen
             // Short critical section: pick the current fronts and mark them in use.
             synchronized(buffers.lock) {
                 for (i in buffers.slots.indices) {
@@ -243,10 +289,11 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
                     if (slot.fresh && slot.front != null) {
                         slot.fresh = false
                         hadNew = true
-                        receiveToDisplayMs.add((now - slot.frontReceivedAt) / 1e6)
+                        receivedAt[i] = slot.frontReceivedAt
                     }
                 }
             }
+            var tracked = false
             try {
                 canvas.drawColor(Color.BLACK)
                 paint.isFilterBitmap = smooth
@@ -266,6 +313,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
                     canvas.drawBitmap(bmp, matrix, paint)
                 }
                 drawCursor(canvas)
+                tracked = trackLatch(receivedAt)
             } finally {
                 try {
                     // The hardware canvas copies bitmap contents here, so the bitmaps stay
@@ -283,7 +331,40 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
                 presentedFrames++
                 drawMs.add((System.nanoTime() - drawStart) / 1e6)
             }
+            if (!tracked) {
+                latencyIsMeasured = false
+                addLatency(receivedAt)
+            }
         }
+    }
+
+    private fun addLatency(receivedAt: LongArray) {
+        val now = System.nanoTime()
+        for (t in receivedAt) if (t != 0L) receiveToDisplayMs.add((now - t) / 1e6)
+    }
+
+    /** Asks the compositor to report when it takes the frame about to be posted. */
+    private fun trackLatch(receivedAt: LongArray): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val view = surfaceView ?: return false
+        val h = renderHandler ?: return false
+        val token = pacer.onQueued(System.nanoTime())
+        return try {
+            view.applyTransactionToFrame(
+                SurfaceControl.Transaction().addTransactionCommittedListener({ h.post(it) }) { onFrameLatched(token, receivedAt) },
+            )
+            true
+        } catch (e: IllegalStateException) { // the surface has just gone away
+            pacer.onLatched(token)
+            false
+        }
+    }
+
+    private fun onFrameLatched(token: Long, receivedAt: LongArray) {
+        latencyIsMeasured = true
+        addLatency(receivedAt)
+        pacer.onLatched(token)
+        if (closedLoop()) scheduleIfDirty()
     }
 
     private fun drawCursor(canvas: Canvas) {
