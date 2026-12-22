@@ -100,6 +100,7 @@ object LabControl {
         parts += "\"draw_p95_ms\":${num(st.drawP95Ms)}"
         parts += "\"rx_to_display_p50_ms\":${num(st.receiveToDisplayMsAvg)}"
         parts += "\"rx_to_display_p95_ms\":${num(st.receiveToDisplayP95Ms)}"
+        parts += "\"rx_to_display_measured\":${st.displayLatencyMeasured}"
         parts += "\"input_send_p50_ms\":${num(st.inputSendP50Ms)}"
         parts += "\"input_send_p95_ms\":${num(st.inputSendP95Ms)}"
         parts += "\"ntr_request\":\"${esc(st.requestState)}\""

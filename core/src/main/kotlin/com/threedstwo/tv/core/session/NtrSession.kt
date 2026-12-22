@@ -12,6 +12,7 @@ import com.threedstwo.tv.core.util.Ipv4
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.BindException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -118,24 +119,6 @@ class NtrSession(
             setState(ConnectionState.ERROR, "IP de la consola no válida")
             return
         }
-        try {
-            val sock = if (cfg.bindAddress != null) {
-                DatagramSocket(InetSocketAddress(InetAddress.getByName(cfg.bindAddress), cfg.viewerPort))
-            } else {
-                // No SO_REUSEADDR: with UDP it would let two sockets share the port and steal packets.
-                DatagramSocket(InetSocketAddress(cfg.viewerPort))
-            }
-            // Bounded kernel queue: a huge buffer lets old video pile up (2 MiB ≈ 1 s at 16 Mbit/s) and
-            // shows as growing lag; 256 KiB is ~6–10 JPEG frames, older ones are dropped instead.
-            sock.receiveBufferSize = UDP_RECEIVE_BUFFER
-            sock.soTimeout = 200
-            udpSocket = sock
-        } catch (e: IOException) {
-            running = false
-            setState(ConnectionState.ERROR,
-                "No se pudo abrir el puerto UDP ${cfg.viewerPort} (¿lo usa otra app o una sesión anterior?): ${e.message}")
-            return
-        }
         lastVideoNanos = 0L
         candidateAddress = null
         controlConnected = false
@@ -148,15 +131,46 @@ class NtrSession(
             isDaemon = true
             start()
         }
-        controlThread = Thread({ controlLoop() }, "ntr-control").apply {
-            isDaemon = true
-            start()
-        }
     }
 
     /**
-     * Stops the session. Sockets are closed immediately (the UDP port is free for a new session at
-     * once). With [join] = false (Android main thread) the threads are NOT waited for: they exit by
+     * Opens the video port, or reports the error and returns null. Retries for a moment while it is in
+     * use: a socket closed by [stop] keeps the port until its receive thread has really left the kernel.
+     */
+    private fun openUdp(): DatagramSocket? {
+        val cfg = config
+        val giveUpAt = System.nanoTime() + BIND_RETRY_NANOS
+        while (running) {
+            try {
+                // No SO_REUSEADDR: with UDP it would let two sockets share the port and steal packets.
+                val sock = DatagramSocket(
+                    if (cfg.bindAddress != null) InetSocketAddress(InetAddress.getByName(cfg.bindAddress), cfg.viewerPort)
+                    else InetSocketAddress(cfg.viewerPort),
+                )
+                // Bounded kernel queue: a huge buffer lets old video pile up (2 MiB ≈ 1 s at 16 Mbit/s) and
+                // shows as growing lag; 256 KiB is ~6–10 JPEG frames, older ones are dropped instead.
+                sock.receiveBufferSize = UDP_RECEIVE_BUFFER
+                sock.soTimeout = 200
+                return sock
+            } catch (e: IOException) {
+                if (e is BindException && System.nanoTime() < giveUpAt) {
+                    try { Thread.sleep(10) } catch (_: InterruptedException) { return null }
+                    continue
+                }
+                synchronized(lock) {
+                    if (!running) return null
+                    running = false
+                }
+                setState(ConnectionState.ERROR,
+                    "No se pudo abrir el puerto UDP ${cfg.viewerPort} (¿lo usa otra app o una sesión anterior?): ${e.message}")
+            }
+        }
+        return null
+    }
+
+    /**
+     * Stops the session. Sockets are closed immediately (the UDP port may take a few ms more to be
+     * free, see [openUdp]). With [join] = false (Android main thread) the threads are NOT waited for: they exit by
      * themselves within one socket timeout, and callers must ignore late callbacks (generation id).
      */
     fun stop(join: Boolean = true) {
@@ -218,7 +232,19 @@ class NtrSession(
 
     private fun udpLoop() {
         onThreadStart?.invoke("ntr-udp")
-        val sock = udpSocket ?: return
+        val sock = openUdp() ?: return
+        synchronized(lock) {
+            if (!running) { // stop() ran meanwhile and could not see this socket
+                sock.close()
+                return
+            }
+            udpSocket = sock
+            // Only now: the console starts streaming as soon as the control thread asks for it.
+            controlThread = Thread({ controlLoop() }, "ntr-control").apply {
+                isDaemon = true
+                start()
+            }
+        }
         val buf = ByteArray(2048)
         val packet = DatagramPacket(buf, buf.size)
         while (running) {
@@ -604,5 +630,6 @@ class NtrSession(
         /** Bounded kernel queue: 256 KiB holds ~6–10 JPEG frames without letting stale video pile up. */
         const val UDP_RECEIVE_BUFFER = 256 * 1024
         private const val CANDIDATE_TIMEOUT_NANOS = 2_000_000_000L
+        private const val BIND_RETRY_NANOS = 1_000_000_000L
     }
 }

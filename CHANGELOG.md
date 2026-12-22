@@ -1,5 +1,20 @@
 # Changelog
 
+## [Sin publicar] — latencia de presentación
+
+### Corregido
+- **2–3 refrescos de retraso permanente con las dos pantallas** (v0.1.0): se publicaban más frames de los que la TV muestra y se acumulaban en la cola del compositor. En Android 14+ ahora nunca espera más de uno (`FramePacer`), tampoco en el modo VSync, que podía quedarse con un frame atascado. En versiones anteriores el retraso se reduce, pero aún puede quedar un frame de más a ratos.
+- «Recepción→pantalla» no medía hasta la pantalla. En Android 14+ incluye ya la cola del compositor; en versiones anteriores se rotula «Recepción→publicado».
+- «Reconectar ahora» podía acabar en error porque Android aún no había liberado el puerto UDP.
+- La calidad adaptativa no reaccionaba al ≈10 % de pérdidas medido en hardware (umbral 12 % → 8 %).
+
+### Cambiado
+- Se pide el modo juego de la TV por HDMI (ALLM, Android 11+).
+- Perfiles a 16/16/18 Mbps (antes 10/12/16): NTR-HR reparte los paquetes según el QoS, y uno bajo alarga cada frame. Las instalaciones existentes toman los valores nuevos salvo en «Personalizado».
+
+### Herramientas
+- `DisplayLatencyTest`: latencia «enviado→visible» de caja negra en emulador Android TV (API 31 y 34).
+
 ## [Sin publicar] — rama `claude/ultra-low-latency` (desde `db91d9e`)
 
 ### Corregido

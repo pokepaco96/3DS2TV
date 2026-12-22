@@ -58,7 +58,7 @@ class SettingsActivity : Activity() {
             PerformanceProfile.SELECTABLE,
             { s.profile },
             { it.label },
-            subtitle = "Ultra baja latencia (JPEG 70, 10 Mbps, audio ≤60 ms) reduce pérdidas en Wi-Fi 2,4 GHz",
+            subtitle = "Ultra baja latencia: JPEG 70, 16 Mbps, audio ≤60 ms",
         ) { p ->
             update { p.applyTo(it) }
             m.refreshAll()
@@ -73,7 +73,7 @@ class SettingsActivity : Activity() {
             RenderSyncMode.entries,
             { s.syncMode },
             { it.label },
-            subtitle = "Inmediato da la menor latencia; VSync combina sup.+inf. en un dibujado",
+            subtitle = "Inmediato: menor latencia, sin acumular frames. VSync: un dibujado por refresco",
         ) { v -> update { it.copy(syncMode = v) } }
         m.choice(
             "Modo de color del decodificador",
@@ -123,7 +123,7 @@ class SettingsActivity : Activity() {
             4..20,
             { s.qosMbps },
             " Mbps",
-            subtitle = "Recomendado 10–14 Mbps en Wi-Fi 2,4 GHz para evitar saturación",
+            subtitle = "Recomendado 16–18. Menos alarga cada frame (más lag); más de 18 pierde paquetes",
         ) { v ->
             update { it.copy(qosMbps = v, profile = PerformanceProfile.CUSTOM) }
             m.refreshAll()

@@ -34,7 +34,7 @@ class HelpActivity : Activity() {
             "Activar Input Redirection (opcional)" to "Para jugar con un mando emparejado al Chromecast: abre Rosalina (L + ↓ + Select) → Miscellaneous options → Start InputRedirection.",
             "Conectar desde 3DS2TV" to "Escribe la IP de la 3DS en la pantalla de inicio y pulsa Conectar ahora. 3DS2TV pedirá a NTR-HR el modo JPEG por UDP y aplicará el perfil de rendimiento elegido.",
             "Modo pasivo (alternativa)" to "Si TCP 8000 no responde, en NTR-HR (X+Y → Remote Play) pon Viewer IP = la IP de este Chromecast, formato JPEG y protocolo UDP, e inicia Remote Play.",
-            "Consejos para menos lag y más FPS" to "Prueba el perfil Ultra baja latencia (calidad 65, QoS 10 Mbps), deja activados VSync baja latencia, 16-bit y Turbo en pantalla única cuando juegues viendo solo la pantalla superior.",
+            "Consejos para menos lag y más FPS" to "Activa el modo juego de la TV. Usa el perfil Ultra baja latencia con Sincronización TV en Inmediato y color de 16 bits. Si te basta la pantalla superior, muestra solo esa: con Turbo la 3DS le dedica toda la Wi-Fi.",
             "Limitaciones conocidas" to "Los juegos de DS/DSiWare/GBA no se pueden emitir. El audio requiere NTR-HR 0.3.8+ y juegos con audio DSP (CSND no soportado). Si Pokémon USUM se cuelga al cargar, activa Input Redirection o Debugger en Rosalina.",
         )
 

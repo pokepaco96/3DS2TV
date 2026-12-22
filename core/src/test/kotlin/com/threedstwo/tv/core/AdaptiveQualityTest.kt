@@ -20,6 +20,12 @@ class AdaptiveQualityTest {
         assertEquals(70, a.quality)
     }
 
+    @Test fun reactsToTheLossMeasuredOnRealHardware() {
+        // First real test: ~10 % incomplete frames = a visible hitch several times per second.
+        val a = AdaptiveQuality(ceiling = 70)
+        assertEquals(listOf(null, 60), run(a, List(2) { 54 to 6 }))
+    }
+
     @Test fun neverBelowFloorAndNoOscillationOnSteadyModerateLoss() {
         val a = AdaptiveQuality(ceiling = 80, floor = 60)
         run(a, List(60) { 40 to 20 })

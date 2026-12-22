@@ -31,7 +31,7 @@ data class StreamStats(
     val framesDecodeErrors: Long,
     val invalidPackets: Long,
     val decodeMsAvg: Double?,
-    /** Time from last packet of a frame to its presentation on our side (does not include console/Wi-Fi time). */
+    /** Time from last packet of a frame until it is shown, see [displayLatencyMeasured] (does not include console/Wi-Fi time). */
     val receiveToDisplayMsAvg: Double?,
     val audio: String,
     val input: String,
@@ -47,6 +47,8 @@ data class StreamStats(
     /** e.g. "calidad 80 · QoS 12 Mbps enviada" / "pendiente" / "sin TCP". */
     val requestState: String = "",
     val stalePackets: Long = 0,
+    /** True: until the system compositor takes the frame. False: only until we post it (its queue is not visible). */
+    val displayLatencyMeasured: Boolean = false,
 ) {
     /** Fraction of frames abandoned incomplete out of total attempted (0..100). */
     val incompletePercent: Double

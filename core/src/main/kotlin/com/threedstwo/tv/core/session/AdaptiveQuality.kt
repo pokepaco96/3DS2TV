@@ -13,7 +13,7 @@ package com.threedstwo.tv.core.session
 class AdaptiveQuality(
     ceiling: Int,
     val floor: Int = 50,
-    private val highLoss: Double = 0.12,
+    private val highLoss: Double = 0.08,
     private val lowLoss: Double = 0.03,
     private val downWindows: Int = 2,
     private val upWindows: Int = 8,

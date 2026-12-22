@@ -34,10 +34,10 @@ enum class ColorFormat(val label: String) {
 
 /**
  * How the renderer presents decoded frames on the TV surface:
- * - IMMEDIATE draws and posts right after decode (minimum glass-to-glass latency: 5.9–7.5 ms measured
- *   on Chromecast with Google TV; still coalesces frames arriving while a draw is in flight).
+ * - IMMEDIATE draws right after decode, but never while the previous frame is still waiting in the
+ *   system compositor (Android 14+; before that two screens are paced by vsync, see StreamRenderer).
  * - VSYNC_LOW_LATENCY aligns with Choreographer so TOP+BOTTOM arriving in the same 16.6 ms refresh
- *   window are composited together in one draw (smoother dual-screen pacing, may add up to 1 vsync).
+ *   window are composited together in one draw (may add up to 1 vsync).
  */
 enum class RenderSyncMode(val label: String) {
     IMMEDIATE("Inmediato (menor latencia)"),
@@ -49,7 +49,7 @@ data class AppSettings(
     val recentIps: String = "",
     val connectMode: ConnectMode = ConnectMode.ACTIVE,
     val jpegQuality: Int = 70,
-    val qosMbps: Int = 10,
+    val qosMbps: Int = 16,
     val topPriority: Boolean = true,
     val priorityFactor: Int = 2,
     /**
@@ -248,8 +248,9 @@ data class AppSettings(
                 profile = store.enum("profile", if (store.getString("jpegQuality") == null) d.profile else PerformanceProfile.CUSTOM),
                 adaptiveQuality = store.bool("adaptiveQuality", d.adaptiveQuality),
             )
-            // A fresh install starts on the recommended low-latency profile; existing users keep their values.
-            return if (store.getString("jpegQuality") == null) PerformanceProfile.ULTRA_LOW_LATENCY.applyTo(loaded) else loaded
+            // A named profile means its CURRENT values, not the ones an older version saved next to its name.
+            // Manual values (CUSTOM) are left alone.
+            return loaded.profile.applyTo(loaded)
         }
 
     }

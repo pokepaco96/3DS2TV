@@ -8,7 +8,7 @@ Este documento resume la limpieza y correcciones aplicadas tras auditar la fusi�
    - `pushRequest(resetAdaptive = true)` resetea `AdaptiveQuality` al elegir perfil o calidad manual para que subir calidad tras una bajada automática surta efecto inmediato en NTR-HR.
    - `adaptQuality()` ahora exige `s.controlConnected`, evitando bucles de reintentos TCP fallidos y spam de toasts cuando TCP 8000 se cerró durante la emisión.
 3. **`JpegFrameAssembler.isStale()`**: tras un reinicio de `CURRENT_FRAME_IDS` en NTR-HR (cambio de calidad), tolera saltos pequeños (`1..4`, frames perdidos) y paquetes entremezclados de frames previos sin reiniciar `staleRun` ni congelar 300 ms; sigue rechazando frames viejos descendentes.
-4. **`RenderSyncMode.IMMEDIATE` por defecto**: prioriza la menor latencia *glass-to-glass* (5,9–7,5 ms medidos en Chromecast) manteniendo `VSYNC_LOW_LATENCY` (`Choreographer`) seleccionable en UI y en `LabControl` para pruebas A/B.
+4. **`RenderSyncMode.IMMEDIATE` por defecto**: prioriza la menor latencia *glass-to-glass* (los 5,9–7,5 ms medidos en Chromecast **no** eran *glass-to-glass*: faltaba la cola del compositor, ver `OPTIMIZATION.md`) manteniendo `VSYNC_LOW_LATENCY` (`Choreographer`) seleccionable en UI y en `LabControl` para pruebas A/B.
 5. **Métricas, decodificador y `LabControl`**:
    - `StreamActivity.buildStats()` calcula `.percentiles()` una sola vez por ventana (3 ordenaciones en vez de 6 cada 500 ms).
    - `WindowStats.average()` ya no asigna `List<Double>`.
