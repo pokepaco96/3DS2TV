@@ -185,7 +185,9 @@ class DisplayLatencyTest {
                 Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | HUD %s | %.0f fps drawn | %s",
                     Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.hud, r.fps, BuildConfig.GIT_COMMIT.take(7)))
                 // v0.1.0 kept the queue full with both screens on: 31 ms here, at every moment.
-                if (r.queue.size >= 60) {
+                // Before Android 14 nothing reports when a frame is taken, so one late refresh can still
+                // leave a frame queued: there the numbers are only logged.
+                if (Build.VERSION.SDK_INT >= 34 && r.queue.size >= 60) {
                     val median = r.queue.sorted()[r.queue.size / 2]
                     assertTrue("$mode $view: frames wait $median ms in the compositor", median < 25)
                 }

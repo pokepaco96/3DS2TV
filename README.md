@@ -43,12 +43,13 @@ reales; "Emulador" = test instrumentado en Android TV API 31 x86; "Hardware" = N
 | Reliable Stream / RS Delta / Lossless | ❌ (se detectan y se avisa) | ✅ (detección) | ✅ (aviso) | — | — |
 | Audio CSND, juegos DS/DSiWare/GBA, Old 3DS | ❌ no soportado por NTR-HR | | | | |
 
-Tests automáticos: `:core` 86 (+6 benchmarks con `-Pbench`) · `:tools:mock-3ds-sender` 29 (red real por loopback) ·
-`:app` 2 JVM + 2 instrumentados (emulador). Ninguno sustituye a la prueba física.
+Tests automáticos: `:core` 108 (+6 benchmarks con `-Pbench`) · `:tools:mock-3ds-sender` 32 (red real por loopback) ·
+`:app` 2 JVM + 3 instrumentados (emulador Android 12 y 14). Ninguno sustituye a la prueba física.
 
 **Primeras pruebas reales (9-nov-2026):** imagen, audio DSP e Input Redirection configurado funcionan en Chromecast
-con Google TV 4K (Android 14) + New 3DS XL; decodificación 4,4–6,7 ms y recepción→pantalla 5,9–7,5 ms en el
-Chromecast; ≈10 % de frames incompletos por Wi-Fi. Perfiles y calidad adaptativa añadidos para reducir esas pérdidas
+con Google TV 4K (Android 14) + New 3DS XL; decodificación 4,4–6,7 ms y recepción→publicación 5,9–7,5 ms en el
+Chromecast (sin contar la cola del compositor, donde estaba el retraso; ver
+[`docs/OPTIMIZATION.md`](docs/OPTIMIZATION.md)); ≈10 % de frames incompletos por Wi-Fi. Perfiles y calidad adaptativa añadidos para reducir esas pérdidas
 (**pendiente de volver a medir en hardware**).
 
 ## Requisitos

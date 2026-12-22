@@ -28,11 +28,12 @@ import com.threedstwo.tv.core.settings.RenderSyncMode
  *
  * The compositor shows EVERY buffer posted to a SurfaceView, in order, one per refresh. Posting each
  * screen as soon as it is decoded exceeds 60 buffers/s with both screens on, fills that queue and adds
- * 2-3 refreshes of lag that no in-app timer sees. Hence:
- *  - [RenderSyncMode.IMMEDIATE]: draw at once, but never with another frame still waiting to be shown
- *    ([FramePacer]). The compositor reports each frame it takes on Android 14+ (Chromecast con Google TV);
- *    older versions have no such report, so two screens are paced by vsync there.
- *  - [RenderSyncMode.VSYNC_LOW_LATENCY]: one draw per Choreographer tick, both screens together.
+ * 2-3 refreshes of lag that no in-app timer sees. Hence we never draw while another frame is still
+ * waiting to be shown ([FramePacer]), in either mode:
+ *  - [RenderSyncMode.IMMEDIATE]: draw as soon as a frame is decoded.
+ *  - [RenderSyncMode.VSYNC_LOW_LATENCY]: draw on Choreographer ticks, both screens together.
+ * The compositor reports each frame it takes on Android 14+ (Chromecast con Google TV). Older versions
+ * have no such report, so IMMEDIATE paces two screens by vsync there.
  */
 class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callback {
     @Volatile private var holder: SurfaceHolder? = null
@@ -71,6 +72,8 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     private var choreographer: Choreographer? = null
     @Volatile private var surfaceView: SurfaceView? = null
     private val pacer = FramePacer()
+    /** A draw was due but the previous frame was still waiting (render thread only). */
+    private var overdue = false
 
     @Volatile var presentedFrames = 0L
         private set
@@ -125,12 +128,12 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
 
     private fun canTrackLatch() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && surfaceView != null
 
-    /** Whether draws are paced by the compositor's own reports instead of by vsync. */
-    private fun closedLoop() = syncMode == RenderSyncMode.IMMEDIATE && canTrackLatch() && pacer.feedbackAlive
+    /** Whether the compositor really tells us when it takes each frame. */
+    private fun hasFeedback() = canTrackLatch() && pacer.feedbackAlive
 
     private fun alignToVsync() = when {
         syncMode == RenderSyncMode.VSYNC_LOW_LATENCY -> true
-        closedLoop() -> false
+        hasFeedback() -> false
         // Blind: one 3DS screen (59.8 fps) cannot outrun a 60 Hz TV, two together do.
         else -> placements.size > 1
     }
@@ -197,9 +200,10 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
             frameScheduled = false
             if (!running || !dirty) return
             val now = System.nanoTime()
-            if (closedLoop() && !pacer.canDraw(now)) waitNanos = pacer.remainingNanos(now) else dirty = false
+            if (hasFeedback() && !pacer.canDraw(now)) waitNanos = pacer.remainingNanos(now) else dirty = false
         }
-        if (waitNanos >= 0) {
+        overdue = waitNanos >= 0
+        if (overdue) {
             // Still dirty: onFrameLatched() draws the newest content. The timer only covers a lost report.
             renderHandler?.let {
                 it.removeCallbacks(retryRunnable)
@@ -364,7 +368,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
         latencyIsMeasured = true
         addLatency(receivedAt)
         pacer.onLatched(token)
-        if (closedLoop()) scheduleIfDirty()
+        if (overdue) performRender() // at once: waiting for another tick would halve the frame rate
     }
 
     private fun drawCursor(canvas: Canvas) {

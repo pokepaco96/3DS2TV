@@ -33,14 +33,15 @@
    mitad de ancho de banda que `ARGB_8888`, configurable a 32-bit).
 5. **`ScreenBuffers`**: pool de bitmaps por pantalla desacoplado de vsync; el decodificador nunca bloquea ni escribe el
    bitmap en uso por la GPU.
-6. **`StreamRenderer`** (`HandlerThread` con `RenderSyncMode.IMMEDIATE` por defecto para mínima latencia o
-   `VSYNC_LOW_LATENCY` vía `Choreographer` para agrupar superior e inferior en 1 dibujado por ciclo): `lockHardwareCanvas`,
+6. **`StreamRenderer`** (`HandlerThread`): en `RenderSyncMode.IMMEDIATE` (por defecto) dibuja al llegar el frame, pero
+   **nunca con otro frame aún en la cola del compositor** (`FramePacer` + `SurfaceView.applyTransactionToFrame`, Android 14+;
+   en versiones anteriores, con dos pantallas va al ritmo del vsync). `VSYNC_LOW_LATENCY` hace 1 dibujado por ciclo vía `Choreographer`. `lockHardwareCanvas`,
    `Surface.setFrameRate(60f)` en API 30+, matrices cacheadas por pantalla sin asignaciones por frame.
    `Paint.isFilterBitmap` = nearest (píxel) o bilineal.
 
 Métricas (`StreamStats`): FPS recibidos por pantalla, FPS mostrados (presentaciones con al menos un frame nuevo),
 bitrate, % de frames incompletos, descartados, errores de decodificación, tiempo de decodificación, tiempo
-recepción→presentación en el Chromecast y estado vivo del canal TCP (HUD compacto de 1 línea o completo con checklist).
+recepción→pantalla (en Android 14+ hasta que el compositor toma el frame; antes solo hasta publicarlo) y estado vivo del canal TCP (HUD compacto de 1 línea o completo con checklist).
 
 ## Sesión y reconexión (`NtrSession`)
 

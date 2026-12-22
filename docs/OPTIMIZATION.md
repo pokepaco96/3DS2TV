@@ -19,8 +19,9 @@ juego ─▶ NTR-HR captura + JPEG (3 núcleos) ─Wi-Fi 2,4 GHz─▶ UDP 8001 
 | Codificación JPEG en la 3DS | NTR-HR (calidad, QoS) | FPS recibidos del HUD |
 | Ensamblado UDP | 3DS2TV | JVM: 1,8 µs por frame de 21 paquetes |
 | Decodificación JPEG | Android `BitmapFactory` | Chromecast: ~4,4–6,7 ms (pruebas reales) |
-| Recepción → presentación | 3DS2TV + SurfaceFlinger | Chromecast: 5,9–7,5 ms (pruebas reales) |
-| Salida HDMI + procesado del televisor | TV ("modo juego") | Solo con cámara |
+| Recepción → publicación | 3DS2TV | Chromecast: 5,9–7,5 ms (pruebas reales). **No incluye** la cola de SurfaceFlinger |
+| Cola de SurfaceFlinger | 3DS2TV (`FramePacer`) | Era de 2–3 refrescos con las dos pantallas; ver «Cola del compositor» |
+| Salida HDMI + procesado del televisor | TV; 3DS2TV pide el modo juego por HDMI (ALLM, `setPreferMinimalPostProcessing`) | Solo con cámara |
 
 **Conclusión de las mediciones:** el código de red/ensamblado de 3DS2TV cuesta ≈3 µs por frame; el tiempo
 está en la decodificación (≈6 ms), en las pérdidas Wi-Fi de la 3DS y en la propia consola/TV. Por eso
@@ -35,7 +36,7 @@ las mejoras se centran en: no mostrar/decodificar trabajo inútil, no añadir es
 | Validación JPEG | **B: lector mínimo de cabecera SOF** antes de decodificar (22–33 ns/frame, sin asignaciones, fuzzing de 20 000 entradas) | A (decodificar y comparar después) gastaba una decodificación completa en frames inválidos y su ruta de reserva sin `inBitmap` podía reservar una imagen gigante con una cabecera corrupta. C (`inJustDecodeBounds`) es una segunda pasada de libjpeg por frame. B cuesta ~1/50 000 de una decodificación (JVM: 1,2–1,4 ms) |
 | Búfer UDP del kernel | 256 KiB (antes 2 MiB / 384 KiB) | 2 MiB ≈ 1 s de vídeo a 16 Mbit/s acumulable si el hilo se retrasa; 256 KiB ≈ 6–10 frames JPEG, manteniendo el techo de cola acotado sin descartar ráfagas normales |
 | Copia del buzón (`FrameMailbox`) | Se mantiene (1 µs por frame de 30 KB) | Eliminarla exige ceder la propiedad de los slots del ensamblador al decodificador (más sincronización) para ahorrar ≈0,01 % de CPU a 120 FPS |
-| Render | Modo `IMMEDIATE` por defecto (desacoplado del vsync, 5,9–7,5 ms reales) y modo opcional `VSYNC_LOW_LATENCY` (`Choreographer`) para combinar ambas pantallas en 1 dibujado por ciclo; matriz por pantalla cacheada | Comparables vía menú y `LabControl` (`--es sync IMMEDIATE\|VSYNC_LOW_LATENCY`) |
+| Render | `IMMEDIATE` por defecto con **un solo frame en espera** en el compositor (`FramePacer`); `VSYNC_LOW_LATENCY` opcional; matriz por pantalla cacheada | Ver «Cola del compositor» |
 | Decodificación y Wi-Fi | `RGB_565` (16-bit por defecto, conmutable a `ARGB_8888`), `WifiLock` `WIFI_MODE_FULL_LOW_LATENCY` (API 29+), prioridad Linux `THREAD_PRIORITY_URGENT_DISPLAY` y Turbo pantalla única (`priorityFactor = 0` + no decodificar pantalla oculta) | Reduce a la mitad el ancho de banda de decodificación/GPU y evita picos de ahorro energético Wi-Fi |
 | `DatagramChannel` | No adoptado | `DatagramPacket` reutilizado ya evita copias; el receptor no es un cuello de botella medido |
 | NDK/libjpeg-turbo propio | No adoptado | `BitmapFactory` ya usa libjpeg-turbo (Skia); sin perfil en el dispositivo que lo justifique |
@@ -44,17 +45,48 @@ las mejoras se centran en: no mostrar/decodificar trabajo inútil, no añadir es
 | Cierre de sesión | Sin `join()` en el hilo principal; identificador de generación ignora callbacks tardíos | Antes podía bloquear la UI hasta ~1,5 s |
 | Audio | Cola máxima por perfil (60/100/150 ms), escrituras no bloqueantes, `ERROR_DEAD_OBJECT` recrea la pista | El hilo de red nunca espera al audio; un cambio de salida HDMI ya no deja la app muda |
 
+## Cola del compositor (el retraso que el HUD no veía)
+
+SurfaceFlinger muestra **todos** los búferes de una `SurfaceView`, en orden y uno por refresco. v0.1.0 publicaba uno por
+cada pantalla decodificada: superior + inferior suman más de 60/s, la cola se llenaba y cada frame salía 2–3 refrescos
+tarde de forma permanente. La métrica «5,9–7,5 ms» terminaba justo antes: `lockHardwareCanvas()` no espera ningún búfer
+(`Surface.HwuiContext` solo empieza a grabar), así que el atasco quedaba fuera de la medida.
+
+Ahora se publica el siguiente frame cuando el compositor confirma que ha tomado el anterior
+(`TransactionCommittedListener`); lo que llegue entretanto sustituye al contenido pendiente. Con una sola pantalla por
+debajo de 60 fps cada frame se sigue dibujando al llegar.
+
+Medido con `DisplayLatencyTest` en emulador Android TV (CI), superior + inferior a 90 fps, modo `IMMEDIATE`, p50. **No son
+tiempos del Chromecast**: sirven para comparar versiones.
+
+| | Antes | Después |
+|---|---|---|
+| Android 14, en la cola del compositor (`dumpsys SurfaceFlinger --latency`) | 30,5 ms | 13,0 ms |
+| Android 12, de enviado a visible (capturas de pantalla) | 61,8–69,5 ms | 29,6 ms |
+
+Con una sola pantalla a 50 fps no cambia (7,5–10 ms en la cola): ahí no había atasco. En el Chromecast, compara
+«Recepción→pantalla» del HUD.
+
+Descartado tras simularlo: decodificar las dos pantallas en paralelo (la Wi-Fi ya entrega los frames de uno en uno) y
+limitar a un frame por vsync sin confirmación del compositor (un refresco perdido dejaba un frame de retraso fijo).
+
 ## Perfiles
 
 | Perfil | JPEG | QoS | Audio máx. | Uso |
 |---|---|---|---|---|
-| Ultra baja latencia (por defecto en instalaciones nuevas) | 70 | 10 Mbps | 60 ms | Jugar |
-| Equilibrado | 80 | 12 Mbps | 100 ms | — |
-| Calidad | 90 | 16 Mbps | 150 ms | Juegos lentos, buena Wi-Fi |
+| Ultra baja latencia (por defecto) | 70 | 16 Mbps | 60 ms | Jugar |
+| Equilibrado | 80 | 16 Mbps | 100 ms | — |
+| Calidad | 90 | 18 Mbps | 150 ms | Juegos lentos, buena Wi-Fi |
+
+**Por qué no se baja el QoS.** NTR-HR espera `1448 B / QoS` entre paquetes (`thread_nwm/vars.rs`,
+`MIN_SEND_INTERVAL_TICK`). Un frame de 20 KB (14 paquetes) tarda en salir 15,5 ms a 10 Mbps, 9,7 ms a 16 y 8,6 ms a 18; a
+10 Mbps además no caben más de ~65 frames/s entre las dos pantallas. 16 es el valor por defecto de NTR-HR y su README
+avisa de más pérdidas por encima de 18. Son cálculos: el efecto en las pérdidas de tu Wi-Fi hay que medirlo con el HUD.
+Un perfil guardado por una versión anterior toma los valores nuevos al abrir la app; los ajustes manuales no se tocan.
 
 Un frame de N paquetes llega completo con probabilidad (1−p)^N: menos calidad ⇒ menos paquetes ⇒ menos
 frames perdidos, y además la 3DS codifica más rápido. **Calidad adaptativa** (activable): −10 si más del
-12 % de frames llega incompleto 2 s seguidos; +5 tras 8 s por debajo del 3 %; 3 s de enfriamiento; nunca
+8 % de frames llega incompleto 2 s seguidos (antes 12 %: con el ≈10 % medido en hardware no actuaba nunca); +5 tras 8 s por debajo del 3 %; 3 s de enfriamiento; nunca
 por encima de la calidad elegida ni por debajo de 50. Solo funciona con el canal TCP (es lo que envía la
 calidad a NTR-HR). Cada cambio hace que NTR-HR reinicie su codificador (≈2 frames).
 
