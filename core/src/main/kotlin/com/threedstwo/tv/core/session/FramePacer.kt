@@ -19,9 +19,12 @@ class FramePacer(
     /** False once [maxTimeouts] callbacks in a row were lost: the caller must pace some other way. */
     @get:Synchronized var feedbackAlive = true
         private set
-    /** Reports that never came (each one costs a wait of [timeoutNanos]). */
-    @get:Synchronized var lostReports = 0L
+    /** Times a report did not come within [timeoutNanos], and how many of those came later (compositor stalled). */
+    @get:Synchronized var timedOutReports = 0L
         private set
+    @get:Synchronized var lateReports = 0L
+        private set
+    private var timedOutToken = -1L
     private var lastToken = 0L
     private var queuedAt = 0L
     private var waiting = false
@@ -31,7 +34,8 @@ class FramePacer(
         if (!waiting) return true
         if (nowNanos - queuedAt < timeoutNanos) return false
         waiting = false
-        lostReports++
+        timedOutReports++
+        timedOutToken = lastToken
         if (++timeouts >= maxTimeouts) feedbackAlive = false
         return true
     }
@@ -49,6 +53,7 @@ class FramePacer(
 
     @Synchronized fun onLatched(token: Long) {
         timeouts = 0
+        if (token == timedOutToken) lateReports++
         if (token == lastToken) waiting = false
     }
 

@@ -1023,7 +1023,8 @@ class StreamActivity : Activity(), InputManager.InputDeviceListener {
             SessionProbe.state = st.state
             SessionProbe.presentedFrames = renderer.presentedFrames
             SessionProbe.decodedFrames = decoder?.decoded ?: 0
-            SessionProbe.lostLatchReports = renderer.lostLatchReports
+            SessionProbe.timedOutLatchReports = renderer.timedOutLatchReports
+            SessionProbe.lateLatchReports = renderer.lateLatchReports
             SessionProbe.decodeErrors = decoder?.errors ?: 0
             SessionProbe.surfaceWidth = surface.width
             if (settings.showHud) {

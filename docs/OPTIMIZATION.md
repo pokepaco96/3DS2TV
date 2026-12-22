@@ -61,10 +61,13 @@ tiempos del Chromecast**: sirven para comparar versiones.
 
 | | Antes | Después |
 |---|---|---|
-| Android 14, en la cola del compositor (`dumpsys SurfaceFlinger --latency`) | 30,5 ms | 13,0 ms |
-| Android 12, de enviado a visible (capturas de pantalla) | 61,8–69,5 ms | 29,6 ms |
+| Android 14, en la cola del compositor (`dumpsys SurfaceFlinger --latency`) | 30,5 ms | 12,6–13,9 ms (6 ejecuciones) |
+| Android 12, de enviado a visible (capturas de pantalla) | 61,8–69,5 ms | 29,6–42,9 ms en 6 ejecuciones; 57,4 ms en otra |
 
-Con una sola pantalla a 50 fps no cambia (7,5–10 ms en la cola): ahí no había atasco. En el Chromecast, compara
+**Antes de Android 14** el sistema no confirma cuándo toma cada frame. Las dos pantallas se dibujan al ritmo del vsync, que
+evita el atasco permanente, pero un refresco perdido puede dejar un frame en espera: es el caso de los 57,4 ms.
+
+Con una sola pantalla a 50 fps no cambia (7–11 ms en la cola): ahí no había atasco. En el Chromecast, compara
 «Recepción→pantalla» del HUD.
 
 Descartado tras simularlo: decodificar las dos pantallas en paralelo (la Wi-Fi ya entrega los frames de uno en uno) y

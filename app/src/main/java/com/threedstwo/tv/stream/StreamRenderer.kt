@@ -77,7 +77,8 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
 
     @Volatile var presentedFrames = 0L
         private set
-    val lostLatchReports get() = pacer.lostReports
+    val timedOutLatchReports get() = pacer.timedOutReports
+    val lateLatchReports get() = pacer.lateReports
     /** Last packet of a frame -> taken by the compositor ([latencyIsMeasured]) or just posted to it. */
     val receiveToDisplayMs = WindowStats(240)
     /** True if [receiveToDisplayMs] includes the time queued in the system compositor (Android 14+). */

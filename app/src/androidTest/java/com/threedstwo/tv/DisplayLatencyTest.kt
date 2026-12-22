@@ -153,7 +153,8 @@ class DisplayLatencyTest {
             var failedCaptures = 0
             val framesBefore = SessionProbe.presentedFrames
             val decodedBefore = SessionProbe.decodedFrames
-            val lostBefore = SessionProbe.lostLatchReports
+            val timedOutBefore = SessionProbe.timedOutLatchReports
+            val lateBefore = SessionProbe.lateLatchReports
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
                 val t0 = System.nanoTime()
@@ -182,8 +183,9 @@ class DisplayLatencyTest {
             }
             val seconds = (System.nanoTime() - start) / 1e9
             val fps = (SessionProbe.presentedFrames - framesBefore) / seconds
-            val health = String.format(Locale.US, "%.0f fps decoded, %d lost reports, %d failed captures",
-                (SessionProbe.decodedFrames - decodedBefore) / seconds, SessionProbe.lostLatchReports - lostBefore, failedCaptures)
+            val health = String.format(Locale.US, "%.0f fps decoded, %d reports over 50 ms (%d arrived later), %d failed captures",
+                (SessionProbe.decodedFrames - decodedBefore) / seconds, SessionProbe.timedOutLatchReports - timedOutBefore,
+                SessionProbe.lateLatchReports - lateBefore, failedCaptures)
             val readable = codes.size >= 20
             // A frozen image shows the same frame with growing age; a misread one jumps back and forth.
             if (readable) outliers.take(25).forEach { Log.i(TAG, "slow sample $mode $view $it") }

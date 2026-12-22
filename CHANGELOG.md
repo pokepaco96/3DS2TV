@@ -3,7 +3,7 @@
 ## [Sin publicar] — latencia de presentación
 
 ### Corregido
-- **2–3 refrescos de retraso permanente con las dos pantallas** (v0.1.0): se publicaban más frames de los que la TV muestra y se acumulaban en la cola del compositor. Ahora nunca espera más de uno (`FramePacer`), tampoco en el modo VSync, que podía quedarse con un frame atascado.
+- **2–3 refrescos de retraso permanente con las dos pantallas** (v0.1.0): se publicaban más frames de los que la TV muestra y se acumulaban en la cola del compositor. En Android 14+ ahora nunca espera más de uno (`FramePacer`), tampoco en el modo VSync, que podía quedarse con un frame atascado. En versiones anteriores el retraso se reduce, pero aún puede quedar un frame de más a ratos.
 - «Recepción→pantalla» no medía hasta la pantalla. En Android 14+ incluye ya la cola del compositor; en versiones anteriores se rotula «Recepción→publicado».
 - «Reconectar ahora» podía acabar en error porque Android aún no había liberado el puerto UDP.
 - La calidad adaptativa no reaccionaba al ≈10 % de pérdidas medido en hardware (umbral 12 % → 8 %).
