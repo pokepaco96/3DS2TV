@@ -142,6 +142,8 @@ class DisplayLatencyTest {
             shell("screencap -p $SHOTS/$mode-$view.png")
             val latencies = mutableListOf<Double>()
             val codes = mutableSetOf<Int>()
+            val outliers = mutableListOf<String>()
+            var lastCode = -1
             val framesBefore = SessionProbe.presentedFrames
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
@@ -150,15 +152,23 @@ class DisplayLatencyTest {
                 val t1 = System.nanoTime()
                 val bmp = if (hw.config == Bitmap.Config.HARDWARE) hw.copy(Bitmap.Config.ARGB_8888, false) else hw
                 var code = 0
-                for (i in 0 until 8) if (Color.green(bmp.getPixel(xs[i], ys[i])) > 127) code = code or (1 shl i)
+                val levels = IntArray(8) { Color.green(bmp.getPixel(xs[it], ys[it])) }
+                for (i in 0 until 8) if (levels[i] > 127) code = code or (1 shl i)
                 codes += code
                 val sent = sentAt.get(code)
                 val age = ((t0 + t1) / 2 - sent) / 1e6
                 if (sent != 0L && age in 0.0..1000.0) latencies += age
+                if (age !in 0.0..100.0) {
+                    outliers += String.format(Locale.US, "+%.0f ms: frame %d after %d, age %.0f ms, capture %.0f ms, bars %s",
+                        (t0 - start) / 1e6, code, lastCode, age, (t1 - t0) / 1e6, levels.joinToString(","))
+                }
+                lastCode = code
                 Thread.sleep(23)
             }
             val fps = (SessionProbe.presentedFrames - framesBefore) / ((System.nanoTime() - start) / 1e9)
             val readable = codes.size >= 20
+            // A frozen image shows the same frame with growing age; a misread one jumps back and forth.
+            if (readable) outliers.take(25).forEach { Log.i(TAG, "slow sample $mode $view $it") }
             if (!readable) Log.w(TAG, "frame numbers not readable on a ${shot.width}x${shot.height} screenshot: $codes")
             val queue = compositorQueueMs()
             assertTrue("no latency source worked", readable || queue.size >= 20)
