@@ -43,7 +43,7 @@ reales; "Emulador" = test instrumentado en Android TV API 31 x86; "Hardware" = N
 | Reliable Stream / RS Delta / Lossless | ❌ (se detectan y se avisa) | ✅ (detección) | ✅ (aviso) | — | — |
 | Audio CSND, juegos DS/DSiWare/GBA, Old 3DS | ❌ no soportado por NTR-HR | | | | |
 
-Tests automáticos: `:core` 109 (+6 benchmarks con `-Pbench`) · `:tools:mock-3ds-sender` 32 (red real por loopback) ·
+Tests automáticos: `:core` 108 (+6 benchmarks con `-Pbench`) · `:tools:mock-3ds-sender` 32 (red real por loopback) ·
 `:app` 2 JVM + 4 instrumentados (emulador Android 12 y 14). Ninguno sustituye a la prueba física.
 
 **Primeras pruebas reales (9-nov-2026):** imagen, audio DSP e Input Redirection configurado funcionan en Chromecast

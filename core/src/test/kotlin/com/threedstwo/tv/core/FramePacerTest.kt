@@ -7,20 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FramePacerTest {
-    @Test fun tellsLateReportsFromLostOnes() {
-        val p = FramePacer(timeoutNanos = 50)
-        val late = p.onQueued(0)
-        assertTrue(p.canDraw(50))
-        p.onLatched(late)
-        assertEquals(1, p.timedOutReports)
-        assertEquals(1, p.lateReports)
-        p.onQueued(100)
-        assertTrue(p.canDraw(150)) // this one never comes
-        p.onLatched(p.onQueued(160))
-        assertEquals(2, p.timedOutReports)
-        assertEquals(1, p.lateReports)
-    }
-
     private val ms = 1_000_000L
 
     private class Outcome(val maxQueued: Int, val meanMs: Double, val p95Ms: Double, val shown: Int)

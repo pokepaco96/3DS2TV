@@ -153,8 +153,6 @@ class DisplayLatencyTest {
             var failedCaptures = 0
             val framesBefore = SessionProbe.presentedFrames
             val decodedBefore = SessionProbe.decodedFrames
-            val timedOutBefore = SessionProbe.timedOutLatchReports
-            val lateBefore = SessionProbe.lateLatchReports
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
                 val t0 = System.nanoTime()
@@ -183,9 +181,8 @@ class DisplayLatencyTest {
             }
             val seconds = (System.nanoTime() - start) / 1e9
             val fps = (SessionProbe.presentedFrames - framesBefore) / seconds
-            val health = String.format(Locale.US, "%.0f fps decoded, %d reports over 50 ms (%d arrived later), %d failed captures",
-                (SessionProbe.decodedFrames - decodedBefore) / seconds, SessionProbe.timedOutLatchReports - timedOutBefore,
-                SessionProbe.lateLatchReports - lateBefore, failedCaptures)
+            val health = String.format(Locale.US, "%.0f fps decoded, %d failed captures",
+                (SessionProbe.decodedFrames - decodedBefore) / seconds, failedCaptures)
             val readable = codes.size >= 20
             // A frozen image shows the same frame with growing age; a misread one jumps back and forth.
             if (readable) outliers.take(25).forEach { Log.i(TAG, "slow sample $mode $view $it") }
@@ -203,45 +200,6 @@ class DisplayLatencyTest {
             activity.finish()
             val deadline = System.currentTimeMillis() + 10_000
             while (SessionProbe.state != ConnectionState.DISCONNECTED && System.currentTimeMillis() < deadline) Thread.sleep(50)
-        }
-    }
-
-    /** Diagnosis: what surrounds every report that took more than 40 ms, and how evenly draws happened. */
-    private fun dumpDraws(label: String) {
-        data class Draw(val posted: Long, val reported: Long, val handled: Long)
-        val draws = (0 until SessionProbe.LOG).map { Draw(SessionProbe.postedAt.get(it), SessionProbe.reportedAt.get(it), SessionProbe.handledAt.get(it)) }
-            .filter { it.posted != 0L }.sortedBy { it.posted }.takeLast(300).dropLast(3)
-        if (draws.size < 50) return
-        fun ms(a: Long, b: Long) = (b - a) / 1e6
-        val gaps = draws.zipWithNext { a, b -> ms(a.posted, b.posted) }.sorted()
-        val rep = draws.filter { it.reported != 0L }.map { ms(it.posted, it.reported) }.sorted()
-        val han = draws.filter { it.handled != 0L }.map { ms(it.reported, it.handled) }.sorted()
-        fun q(l: List<Double>, p: Double) = if (l.isEmpty()) -1.0 else l[((l.size - 1) * p).toInt()]
-        Log.i(TAG, String.format(Locale.US, "draws %s: %d, gap p50 %.1f p95 %.1f max %.1f, under 2 ms %d | report p50 %.1f p95 %.1f max %.1f, missing %d | handling p50 %.1f p95 %.1f max %.1f",
-            label, draws.size, q(gaps, .5), q(gaps, .95), gaps.last(), gaps.count { it < 2 }, q(rep, .5), q(rep, .95), q(rep, 1.0),
-            draws.count { it.reported == 0L }, q(han, .5), q(han, .95), q(han, 1.0)))
-        var shown = 0
-        for (i in 1 until draws.size - 1) {
-            val d = draws[i]
-            if (d.reported != 0L && ms(d.posted, d.reported) < 40 || shown++ >= 12) continue
-            Log.i(TAG, String.format(Locale.US, "late report %s: %.1f ms after the previous draw, %.1f after its report; report %.1f, next draw %.1f, next report %.1f",
-                label, ms(draws[i - 1].posted, d.posted), ms(draws[i - 1].reported, d.posted),
-                ms(d.posted, d.reported), ms(d.posted, draws[i + 1].posted), ms(d.posted, draws[i + 1].reported)))
-        }
-    }
-
-    @Test fun compareWithAndWithoutCompositorReports() {
-        org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= 34)
-        for (round in 1..2) for (blind in listOf(false, true)) {
-            SessionProbe.ignoreLatchReports = blind
-            try {
-                val label = "round $round " + if (blind) "ignored" else "used"
-                val r = measure(RenderSyncMode.IMMEDIATE, ViewMode.BOTH, 90)
-                Log.i(TAG, "reports $label: queued->presented ${r.queue.show()} | HUD ${r.hud} | ${r.fps.toInt()} fps drawn, ${r.health}")
-                dumpDraws(label)
-            } finally {
-                SessionProbe.ignoreLatchReports = false
-            }
         }
     }
 

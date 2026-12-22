@@ -104,7 +104,6 @@ jobs:
           script: |
             ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
             .github/scripts/wait-for-boot.sh ${{ matrix.api-level == 34 && 2 || 1 }}
-            adb logcat -b crash -d | head -40
             adb shell svc power stayon true
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard || true
