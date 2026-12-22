@@ -69,10 +69,14 @@ jobs:
             benchmarks.txt
 
   emulator:
-    name: Prueba end-to-end en emulador Android TV
+    name: Prueba end-to-end en emulador Android TV (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # 34 = Android 14, the version a Chromecast con Google TV 4K runs today.
+        api-level: [31, 34]
     steps:
       - uses: actions/checkout@v4
 
@@ -89,10 +93,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Instrumented tests on Android TV (API 31) emulator
+      - name: Instrumented tests on Android TV emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 31
+          api-level: ${{ matrix.api-level }}
           target: android-tv
           arch: x86
           disable-animations: true
@@ -101,12 +105,14 @@ jobs:
             adb shell svc power stayon true
             adb shell input keyevent KEYCODE_WAKEUP
             adb shell wm dismiss-keyguard || true
-            ./gradlew --no-daemon :app:connectedDebugAndroidTest || (adb logcat -d -s 3DS2TV AndroidRuntime TestRunner > logcat.txt; exit 1)
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest || (adb logcat -d -s 3DS2TV 3DS2TV-LAT AndroidRuntime TestRunner | tee logcat.txt; exit 1)
+            adb logcat -d -s 3DS2TV-LAT:I | tee latency.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: emulator-test-reports
+          name: emulator-test-reports-api${{ matrix.api-level }}
           path: |
             app/build/reports/androidTests/
             logcat.txt
+            latency.txt
