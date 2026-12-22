@@ -35,6 +35,9 @@ import java.util.concurrent.locks.LockSupport
  * what SurfaceFlinger is really showing are matched with the time that frame was SENT. Unlike the
  * HUD numbers this includes the compositor's buffer queue, where v0.1.0 hid 2-3 frames of lag.
  *
+ * Second, independent source: SurfaceFlinger's own record of when each buffer of our SurfaceView was
+ * handed to it and when it was presented (the queueing part alone).
+ *
  * Emulator milliseconds are not Chromecast milliseconds: use them to compare render modes/builds.
  * Results are logged with tag 3DS2TV-LAT (printed by CI).
  */
@@ -58,7 +61,32 @@ class DisplayLatencyTest {
     private val top = Array(256) { jpeg(Screen.TOP, it) }
     private val bottom = Array(4) { jpeg(Screen.BOTTOM, it * 37) }
 
-    private class Result(val p50: Double, val p95: Double, val samples: Int, val fps: Double)
+    private class Result(val shots: List<Double>, val queue: List<Double>, val fps: Double)
+
+    private fun List<Double>.show(): String {
+        if (isEmpty()) return "      n/a"
+        val s = sorted()
+        fun q(p: Double) = s[((s.size - 1) * p).toInt()]
+        return String.format(Locale.US, "p50 %5.1f p95 %5.1f ms (%d)", q(0.5), q(0.95), s.size)
+    }
+
+    /** What the TV shows now. API 34 TV emulators return a black display capture, but can capture the window. */
+    private fun capture(activity: android.app.Activity): Bitmap? =
+        if (Build.VERSION.SDK_INT >= 34) inst.uiAutomation.takeScreenshot(activity.window) else inst.uiAutomation.takeScreenshot()
+
+    /** present - queued of the last ~120 buffers of the SurfaceView, according to SurfaceFlinger. */
+    private fun compositorQueueMs(): List<Double> {
+        val script = "L=\$(dumpsys SurfaceFlinger --list | grep 'SurfaceView.*StreamActivity.*BLAST' | tail -1 | " +
+            "sed -E 's/^RequestedLayerState\\{//; s/ parentId=.*//')\necho \"layer \$L\"\ndumpsys SurfaceFlinger --latency \"\$L\"\n"
+        val (out, stdin) = inst.uiAutomation.executeShellCommandRw("sh")
+        android.os.ParcelFileDescriptor.AutoCloseOutputStream(stdin).use { it.write(script.toByteArray()) }
+        val lines = android.os.ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().readLines()
+        Log.i(TAG, "SurfaceFlinger: ${lines.take(3)} ... ${lines.size} lines")
+        return lines.mapNotNull { line ->
+            val v = line.trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }
+            if (v.size == 3 && v[0] > 0 && v[1] in (v[0] + 1)..(v[0] + 1_000_000_000L)) (v[1] - v[0]) / 1e6 else null
+        }
+    }
 
     private fun measure(mode: RenderSyncMode, view: ViewMode, totalFps: Int): Result {
         val settings = AppSettings(
@@ -104,7 +132,7 @@ class DisplayLatencyTest {
             assertTrue("streaming, got ${SessionProbe.state}", SessionProbe.state == ConnectionState.STREAMING)
             Thread.sleep(3500) // "console found" toast gone, compositor queue in steady state
 
-            val shot = checkNotNull(inst.uiAutomation.takeScreenshot())
+            val shot = checkNotNull(capture(activity))
             val placement = ScreenLayout.compute(shot.width, shot.height, settings.layout).first { it.screen == Screen.TOP }
             val toSurface = placement.nativeToSurface()
             val xs = IntArray(8) { toSurface.mapX(it * 50f + 25f, 120f).toInt() }
@@ -118,7 +146,7 @@ class DisplayLatencyTest {
             val start = System.nanoTime()
             while (System.nanoTime() - start < 6_000_000_000L) {
                 val t0 = System.nanoTime()
-                val hw = inst.uiAutomation.takeScreenshot() ?: continue
+                val hw = capture(activity) ?: continue
                 val t1 = System.nanoTime()
                 val bmp = if (hw.config == Bitmap.Config.HARDWARE) hw.copy(Bitmap.Config.ARGB_8888, false) else hw
                 var code = 0
@@ -130,10 +158,11 @@ class DisplayLatencyTest {
                 Thread.sleep(23)
             }
             val fps = (SessionProbe.presentedFrames - framesBefore) / ((System.nanoTime() - start) / 1e9)
-            assertTrue("frame numbers not readable on a ${shot.width}x${shot.height} screenshot: $codes", codes.size >= 20)
-            latencies.sort()
-            fun q(p: Double) = latencies[((latencies.size - 1) * p).toInt()]
-            return Result(q(0.5), q(0.95), latencies.size, fps)
+            val readable = codes.size >= 20
+            if (!readable) Log.w(TAG, "frame numbers not readable on a ${shot.width}x${shot.height} screenshot: $codes")
+            val queue = compositorQueueMs()
+            assertTrue("no latency source worked", readable || queue.size >= 20)
+            return Result(if (readable) latencies else emptyList(), queue, fps)
         } finally {
             running.set(false)
             sender.join(2000)
@@ -149,8 +178,8 @@ class DisplayLatencyTest {
         for ((view, fps) in listOf(ViewMode.TOP_ONLY to 50, ViewMode.BOTH to 90)) {
             for (mode in RenderSyncMode.entries) {
                 val r = measure(mode, view, fps)
-                Log.i(TAG, String.format(Locale.US, "API %d %-9s %3d fps in  %-17s sent->visible p50 %6.1f ms  p95 %6.1f ms  (%d shots, %.0f fps drawn) commit %s",
-                    Build.VERSION.SDK_INT, view, fps, mode, r.p50, r.p95, r.samples, r.fps, BuildConfig.GIT_COMMIT))
+                Log.i(TAG, String.format(Locale.US, "API %d %-8s %3d fps in  %-17s sent->visible %s | queued->presented %s | %.0f fps drawn | %s",
+                    Build.VERSION.SDK_INT, view, fps, mode, r.shots.show(), r.queue.show(), r.fps, BuildConfig.GIT_COMMIT.take(7)))
             }
         }
     }
