@@ -14,6 +14,7 @@ import android.view.SurfaceControl
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.threedstwo.tv.AppLog
+import com.threedstwo.tv.SessionProbe
 import com.threedstwo.tv.core.layout.LayoutSettings
 import com.threedstwo.tv.core.layout.Placement
 import com.threedstwo.tv.core.layout.ScreenLayout
@@ -131,7 +132,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     private fun canTrackLatch() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && surfaceView != null
 
     /** Whether the compositor really tells us when it takes each frame. */
-    private fun hasFeedback() = canTrackLatch() && pacer.feedbackAlive
+    private fun hasFeedback() = canTrackLatch() && pacer.feedbackAlive && !SessionProbe.ignoreLatchReports
 
     private fun alignToVsync() = when {
         syncMode == RenderSyncMode.VSYNC_LOW_LATENCY -> true
@@ -355,9 +356,13 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
         val view = surfaceView ?: return false
         val h = renderHandler ?: return false
         val token = pacer.onQueued(System.nanoTime())
+        val i = (token % SessionProbe.LOG).toInt()
+        SessionProbe.reportedAt.set(i, 0)
+        SessionProbe.handledAt.set(i, 0)
+        SessionProbe.postedAt.set(i, System.nanoTime())
         return try {
             view.applyTransactionToFrame(
-                SurfaceControl.Transaction().addTransactionCommittedListener({ h.post(it) }) { onFrameLatched(token, receivedAt) },
+                SurfaceControl.Transaction().addTransactionCommittedListener({ SessionProbe.reportedAt.set(i, System.nanoTime()); h.post(it) }) { onFrameLatched(token, receivedAt) },
             )
             true
         } catch (e: IllegalStateException) { // the surface has just gone away
@@ -367,6 +372,7 @@ class StreamRenderer(private val buffers: ScreenBuffers) : SurfaceHolder.Callbac
     }
 
     private fun onFrameLatched(token: Long, receivedAt: LongArray) {
+        SessionProbe.handledAt.set((token % SessionProbe.LOG).toInt(), System.nanoTime())
         latencyIsMeasured = true
         addLatency(receivedAt)
         pacer.onLatched(token)
